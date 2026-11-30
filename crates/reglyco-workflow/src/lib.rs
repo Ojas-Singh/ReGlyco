@@ -1444,13 +1444,7 @@ fn glycan_terminal_sugar(metadata: &Value) -> Option<String> {
         .get("archetype")
         .and_then(|archetype| archetype.get("iupac"))
         .and_then(Value::as_str)?;
-    let tail = iupac.trim_end_matches([')', ']', ' ']);
-    [
-        "Neu5Ac", "Neu5Gc", "GlcNAc", "GalNAc", "Araf", "Fuc", "Man", "Glc", "Gal", "Xyl",
-    ]
-    .iter()
-    .find(|token| tail.ends_with(**token))
-    .map(|token| (*token).to_string())
+    reglyco_core::root_sugar(iupac).map(str::to_owned)
 }
 
 fn metadata_asset_name(asset_name: &str) -> String {

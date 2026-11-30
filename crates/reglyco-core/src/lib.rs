@@ -728,6 +728,50 @@ pub enum Anomer {
     Unknown,
 }
 
+/// The sugars at the reducing end that [`natural_root_anomer`] and the linkage
+/// priors know. Longer names come first (`GlcNAc` before `Glc`).
+const ROOT_SUGARS: [&str; 10] = [
+    "Neu5Ac", "Neu5Gc", "GlcNAc", "GalNAc", "Araf", "Fuc", "Man", "Glc", "Gal", "Xyl",
+];
+
+/// The sugar at the reducing end of an IUPAC condensed name: `GalNAc` of
+/// `Fuc(a1-2)Gal(b1-3)GalNAc`, with or without the open linkage some names end
+/// with (`Man(a1-`, `Man(?1-`).
+pub fn root_sugar(iupac: &str) -> Option<&'static str> {
+    let mut name = iupac.trim();
+    if let Some(open) = name.rfind('(').filter(|_| name.ends_with('-')) {
+        name = &name[..open];
+    }
+    let name = name.trim_end_matches([')', ']', ' ']);
+    ROOT_SUGARS.into_iter().find(|sugar| name.ends_with(sugar))
+}
+
+/// The anomer by which `root_sugar` is bonded to `residue_name` in nature, or
+/// `None` when that is not known here (an unusual sugar, or a residue that
+/// carries several).
+///
+/// N-glycans (GlcNAc, Glc, GalNAc) and the arabinosides of hydroxyproline are
+/// beta; C-mannose is alpha; on Ser and Thr, GalNAc, Fuc, Man and Gal are alpha
+/// and GlcNAc, Glc and Xyl are beta. GlycoShapeCE has the same table
+/// (`web/src/reglyco/naturalAnomer.ts`).
+pub fn natural_root_anomer(residue_name: &str, root_sugar: Option<&str>) -> Option<Anomer> {
+    match (
+        residue_name.trim().to_ascii_uppercase().as_str(),
+        root_sugar,
+    ) {
+        // Every sugar that is bonded to these in the catalogue has the same anomer.
+        ("ASN" | "NLN", _) | ("HYP" | "OLP" | "PRO", None | Some("Araf" | "Gal")) => {
+            Some(Anomer::Beta)
+        }
+        ("TRP" | "TRC", None | Some("Man")) => Some(Anomer::Alpha),
+        ("SER" | "OLS" | "THR" | "OLT", Some("GalNAc" | "Fuc" | "Man" | "Gal")) => {
+            Some(Anomer::Alpha)
+        }
+        ("SER" | "OLS" | "THR" | "OLT", Some("GlcNAc" | "Glc" | "Xyl")) => Some(Anomer::Beta),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlycanSource {
@@ -1342,5 +1386,57 @@ mod residue_name_format_tests {
             serde_json::to_string(&ResidueNameFormat::Glycam).unwrap(),
             "\"GLYCAM\""
         );
+    }
+}
+
+#[cfg(test)]
+mod root_anomer_tests {
+    use super::{Anomer, natural_root_anomer, root_sugar};
+
+    #[test]
+    fn reads_the_reducing_end_sugar() {
+        for (iupac, expected) in [
+            ("Man", Some("Man")),
+            ("Man(a1-", Some("Man")),
+            ("Man(?1-", Some("Man")),
+            ("Neu5Ac(a2-3)Gal(b1-3)GalNAc", Some("GalNAc")),
+            (
+                "Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc",
+                Some("GlcNAc"),
+            ),
+            ("Galf(b1-6)Man(a1-2)Man", Some("Man")),
+            ("D-Araf", Some("Araf")),
+            ("Rha", None),
+            ("", None),
+        ] {
+            assert_eq!(root_sugar(iupac), expected, "{iupac}");
+        }
+    }
+
+    #[test]
+    fn knows_the_natural_anomers() {
+        for (residue, sugar, expected) in [
+            ("ASN", "GlcNAc", Some(Anomer::Beta)),
+            ("asn ", "Glc", Some(Anomer::Beta)),
+            ("TRP", "Man", Some(Anomer::Alpha)),
+            ("TRP", "GlcNAc", None),
+            ("SER", "GalNAc", Some(Anomer::Alpha)),
+            ("THR", "Fuc", Some(Anomer::Alpha)),
+            ("THR", "Man", Some(Anomer::Alpha)),
+            ("SER", "Gal", Some(Anomer::Alpha)),
+            ("THR", "GlcNAc", Some(Anomer::Beta)),
+            ("SER", "Glc", Some(Anomer::Beta)),
+            ("SER", "Xyl", Some(Anomer::Beta)),
+            ("SER", "Neu5Ac", None),
+            ("PRO", "Araf", Some(Anomer::Beta)),
+            ("LYS", "Glc", None),
+        ] {
+            assert_eq!(
+                natural_root_anomer(residue, Some(sugar)),
+                expected,
+                "{residue} {sugar}"
+            );
+        }
+        assert_eq!(natural_root_anomer("SER", None), None);
     }
 }
