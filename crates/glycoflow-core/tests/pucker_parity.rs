@@ -7,6 +7,7 @@
 //! ring's out-of-plane displacement, so its sign and phase depend on which atom the ring starts at
 //! and which direction it runs. Rust rebuilds that convention from adjacency alone; a disagreement
 //! would not crash, it would make every pucker number subtly wrong.
+#![allow(clippy::needless_range_loop)] // matrix-index loops read better here
 
 mod common;
 

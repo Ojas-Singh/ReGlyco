@@ -2,6 +2,7 @@
 //! the deposited coordinates, beside the usual fit of the same glycan.
 //!
 //!   pdbwide_dep <model dir> <manifest.jsonl> <out.jsonl> <cpu|cuda> <site names, comma separated>
+#![allow(clippy::needless_range_loop)] // matrix-index loops read better here
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};

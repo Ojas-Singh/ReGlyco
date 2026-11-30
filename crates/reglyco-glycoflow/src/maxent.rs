@@ -318,6 +318,7 @@ pub fn maxent_ensemble(
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_range_loop)]
 mod tests {
     use super::*;
 
@@ -403,6 +404,7 @@ mod parity {
                 r.mixture.loglik, r.weights
             );
             assert!((r.mixture.loglik - loglik).abs() < 1e-4, "theta {theta}");
+            #[allow(clippy::needless_range_loop)]
             for k in 0..3 {
                 assert!(
                     (r.weights[k] - w[k]).abs() < 2e-3,

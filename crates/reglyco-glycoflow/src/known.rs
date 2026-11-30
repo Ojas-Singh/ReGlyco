@@ -281,9 +281,9 @@ pub fn hybrid(problem: &SiteProblem, base: &[V3], start: &CoordinateStart) -> Ve
             }
         }
     }
-    for i in 0..problem.n_atoms {
+    for (i, placed) in x.iter_mut().enumerate().take(problem.n_atoms) {
         if let (true, Some(k)) = (start.exact[i], start.x[i]) {
-            x[i] = k;
+            *placed = k;
         }
     }
     x

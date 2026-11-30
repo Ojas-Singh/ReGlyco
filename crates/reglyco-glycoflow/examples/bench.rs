@@ -134,7 +134,7 @@ fn run_site(
                     residue: residue.clone(),
                     sequence: None,
                 }],
-                model: &model,
+                model,
                 options: opts,
             };
             let opts_echo = (

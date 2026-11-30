@@ -926,7 +926,7 @@ fn fit_site(
     let rebuilt_protein: Structure;
     // or with the side chain of a final model (rescore)
     let final_protein: Structure;
-    let refine = (options.fit.cartesian_lr, options.fit.restraints.clone());
+    let refine = (options.fit.cartesian_lr, options.fit.restraints);
     let problem_options = options.problem.clone();
     let mut fitter = Fitter {
         structure: &structure,
@@ -1473,7 +1473,7 @@ fn fit_site(
         let (f_fit, f_assessed) = fitter.fit(&sequence, Some(known))?;
         fits += 1;
         // clearly the better conformation, and no worse a model on the whole
-        let terms = |fit: &SiteFit| fit.outcome.basins[fit.outcome.best].terms.clone();
+        let terms = |fit: &SiteFit| fit.outcome.basins[fit.outcome.best].terms;
         let (old, new) = (terms(&fit), terms(&f_fit));
         let taken = new.e_prior < old.e_prior - fitter.options.fit.alt_margin
             && new.total < old.total
