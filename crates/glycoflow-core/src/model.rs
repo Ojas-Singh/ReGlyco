@@ -327,14 +327,14 @@ pub struct GraphBatch {
     /// Padded rings and padded slots carry no weight, so nothing has to be masked afterwards.
     ring_pool: Vec<Tensor>,
     ring_valid: Option<Tensor>, // [bg,R,1]: 0 for a ring row a graph does not have
-    tokens: Tensor,     // [bg,N,5] u32
-    topo: Tensor,       // [bg,N,N] u32 (clamped to TOPO_BINS-1)
-    sel: Vec<Tensor>,   // 4 x [bg,T,N] one-hot of quad column
-    sel_t: Vec<Tensor>, // 2 x [bg,N,T] (columns 1, 2) for the scatter onto bond atoms
-    tmask: Tensor,      // [bg,T]
-    distal: Tensor,     // [bg,T,N]
-    amask: Tensor,      // [bg,N]
-    key_pad: Tensor,    // [bg,1,1,N] (0 / -inf)
+    tokens: Tensor,             // [bg,N,5] u32
+    topo: Tensor,               // [bg,N,N] u32 (clamped to TOPO_BINS-1)
+    sel: Vec<Tensor>,           // 4 x [bg,T,N] one-hot of quad column
+    sel_t: Vec<Tensor>,         // 2 x [bg,N,T] (columns 1, 2) for the scatter onto bond atoms
+    tmask: Tensor,              // [bg,T]
+    distal: Tensor,             // [bg,T,N]
+    amask: Tensor,              // [bg,N]
+    key_pad: Tensor,            // [bg,1,1,N] (0 / -inf)
 }
 
 /// Host-side description of one glycan for [`GraphBatch::new`].
@@ -395,11 +395,7 @@ impl GraphBatch {
             }
         }
         // ring-atom pooling weights of the pucker head (`model.TorsionFlowNet.forward`)
-        let r = graphs
-            .iter()
-            .map(|g| g.topology.rings.len())
-            .max()
-            .unwrap();
+        let r = graphs.iter().map(|g| g.topology.rings.len()).max().unwrap();
         let mut ring_pool = vec![vec![0f32; bg * r.max(1) * n]; 4];
         let mut ring_valid = vec![0f32; bg * r.max(1)];
         for (gi, g) in graphs.iter().enumerate() {

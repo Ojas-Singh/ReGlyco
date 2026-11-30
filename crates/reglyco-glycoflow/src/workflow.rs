@@ -225,18 +225,18 @@ pub fn fit_one(
         prior_network_evaluations,
     } = prepare(input, request)?;
     let mut fit_config = options.fit.clone();
-    if options.seed_deposit {
-        if let Some(dep) = site.deposited.as_ref() {
-            let fallback = Pose {
-                tau: vec![std::f64::consts::PI; problem.n_torsions],
-                psi: problem.link_torsion.start(),
-                phi: 0.0,
-                template: 0,
-            };
-            fit_config
-                .extra_starts
-                .push(crate::evaluation::deposited_pose(&problem, dep, &fallback));
-        }
+    if options.seed_deposit
+        && let Some(dep) = site.deposited.as_ref()
+    {
+        let fallback = Pose {
+            tau: vec![std::f64::consts::PI; problem.n_torsions],
+            psi: problem.link_torsion.start(),
+            phi: 0.0,
+            template: 0,
+        };
+        fit_config
+            .extra_starts
+            .push(crate::evaluation::deposited_pose(&problem, dep, &fallback));
     }
     if let Some(known) = &options.known {
         let start = known.on(&problem);

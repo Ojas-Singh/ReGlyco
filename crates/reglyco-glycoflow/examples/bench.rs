@@ -60,6 +60,7 @@ fn run_site(
     configs: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()
@@ -133,7 +134,7 @@ fn run_site(
                     residue: residue.clone(),
                     sequence: None,
                 }],
-                model: &model,
+                model,
                 options: opts,
             };
             let opts_echo = (

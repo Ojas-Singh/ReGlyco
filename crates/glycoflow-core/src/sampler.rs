@@ -379,7 +379,12 @@ impl<'m> Sampler<'m> {
                     *o = [d[0] as f32, d[1] as f32, d[2] as f32];
                 }
             }
-            set_torsions(x, &self.topology.quads, &self.topology.distal, &tau[s * nt..(s + 1) * nt]);
+            set_torsions(
+                x,
+                &self.topology.quads,
+                &self.topology.distal,
+                &tau[s * nt..(s + 1) * nt],
+            );
         }
     }
 
@@ -449,7 +454,14 @@ impl<'m> Sampler<'m> {
         opts: SampleOptions,
         guidance: Option<&mut (dyn Guidance + 'g)>,
     ) -> Result<(Vec<P3>, Vec<f32>)> {
-        let (x, tau, _) = self.sample_inner(templates, tau_t, None, opts, start.min(opts.steps), guidance)?;
+        let (x, tau, _) = self.sample_inner(
+            templates,
+            tau_t,
+            None,
+            opts,
+            start.min(opts.steps),
+            guidance,
+        )?;
         Ok((x, tau))
     }
 
@@ -551,8 +563,7 @@ impl<'m> Sampler<'m> {
                     self.rotate_batch(&mut c2, &trial);
                 }
                 let t2 = vec![t_i + dt32; b];
-                let (v2, vq2) =
-                    self.velocity_joint(&c2, &tau2, &t2, q0.map(|_| q2.as_slice()))?;
+                let (v2, vq2) = self.velocity_joint(&c2, &tau2, &t2, q0.map(|_| q2.as_slice()))?;
                 v = v.iter().zip(&v2).map(|(a, c)| (a + c) * 0.5).collect();
                 if let Some(vq2) = vq2 {
                     vq = vq.iter().zip(&vq2).map(|(a, c)| (a + c) * 0.5).collect();
@@ -702,7 +713,9 @@ impl<'m> Sampler<'m> {
         }
         if let Some(q) = q0 {
             if q.len() != n_samples * nq {
-                return Err(Error::Invalid("q0 length != n_samples * 3 * n_rings".into()));
+                return Err(Error::Invalid(
+                    "q0 length != n_samples * 3 * n_rings".into(),
+                ));
             }
         }
         if templates.is_empty() {

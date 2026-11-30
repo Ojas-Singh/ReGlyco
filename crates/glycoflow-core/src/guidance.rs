@@ -44,8 +44,7 @@ impl ClashGuidance {
                 for j in i + 1..n {
                     if ctx.topology.topo_dist[i * n + j] >= 4 {
                         let (ci, cj) = (ctx.tokens[i][0] == c_tok, ctx.tokens[j][0] == c_tok);
-                        let any_h =
-                            ctx.tokens[i][0] == h_tok || ctx.tokens[j][0] == h_tok;
+                        let any_h = ctx.tokens[i][0] == h_tok || ctx.tokens[j][0] == h_tok;
                         let floor = if any_h {
                             H_FLOOR
                         } else if ci && cj {

@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(std::env::args().nth(1).expect("fixture directory"));
     let started = Instant::now();
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..Default::default()

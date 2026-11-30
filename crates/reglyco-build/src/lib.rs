@@ -1633,6 +1633,7 @@ mod tests {
 
     fn dry_options() -> BuildOptions {
         BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()

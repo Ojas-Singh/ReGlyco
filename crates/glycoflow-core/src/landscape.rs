@@ -43,7 +43,13 @@ fn torus_d2(a: &[f32], b: &[f32]) -> f64 {
 /// `-T log r_k`, where `r_k` is the distance to the (k+1)-th nearest member
 /// (`likelihood_reference_ceiling.knn_log_density`). `skip_self` drops one exact match, for a query
 /// that is itself a member of the cloud.
-pub fn knn_log_density(cloud: &[f32], t: usize, query: &[f32], k: usize, skip_self: bool) -> Vec<f64> {
+pub fn knn_log_density(
+    cloud: &[f32],
+    t: usize,
+    query: &[f32],
+    k: usize,
+    skip_self: bool,
+) -> Vec<f64> {
     if t == 0 {
         return Vec::new();
     }
@@ -143,7 +149,12 @@ pub fn interpolate_prior(
     let mut q = Vec::with_capacity(images * q_a.len());
     for i in 0..images {
         let u = i as f32 / (images - 1) as f32;
-        tau.extend(tau_a.iter().zip(tau_b).map(|(a, b)| wrap(a + u * wrap(b - a))));
+        tau.extend(
+            tau_a
+                .iter()
+                .zip(tau_b)
+                .map(|(a, b)| wrap(a + u * wrap(b - a))),
+        );
         q.extend(q_a.iter().zip(q_b).map(|(a, b)| a + u * (b - a)));
     }
     (tau, q)
@@ -160,7 +171,10 @@ mod tests {
         let mut rng = SplitMix64::new(3);
         let mut cloud = Vec::new();
         for _ in 0..600 {
-            cloud.extend([(rng.uniform_f32() - 0.5) * 0.3, (rng.uniform_f32() - 0.5) * 0.3]);
+            cloud.extend([
+                (rng.uniform_f32() - 0.5) * 0.3,
+                (rng.uniform_f32() - 0.5) * 0.3,
+            ]);
         }
         cloud.extend(uniform_torsions(&mut rng, 2 * 400));
         let r = Rarity::new(&cloud, 2);
@@ -179,7 +193,9 @@ mod tests {
         let mut rng = SplitMix64::new(9);
         let cloud = uniform_torsions(&mut rng, 3 * 200);
         let m = Rarity::new(&cloud, 3).member_rarity();
-        let (lo, hi) = m.iter().fold((1f64, 0f64), |(a, b), &x| (a.min(x), b.max(x)));
+        let (lo, hi) = m
+            .iter()
+            .fold((1f64, 0f64), |(a, b), &x| (a.min(x), b.max(x)));
         assert!(lo < 0.01 && hi > 0.99, "{lo} {hi}");
     }
 

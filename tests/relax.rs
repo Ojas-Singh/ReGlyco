@@ -10,6 +10,7 @@ const PROTEIN: &str = include_str!("fixtures/protein.pdb");
 #[test]
 fn relaxation_keeps_protein_fixed_and_does_not_increase_energy() {
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

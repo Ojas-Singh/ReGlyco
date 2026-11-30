@@ -496,6 +496,7 @@ impl Runtime {
                         surface_area: term("surface_area"),
                         restraints: term("restraints"),
                         dispersion_correction: 0.,
+                        cmap: term("cmap"),
                     },
                     gradients: value.gradients,
                 }

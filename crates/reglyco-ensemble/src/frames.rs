@@ -275,6 +275,7 @@ mod tests {
 
     fn protein() -> Structure {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()

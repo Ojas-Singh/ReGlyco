@@ -93,7 +93,11 @@ pub struct Checker {
 impl Checker {
     /// `template`: the residue template's coordinates, which carry the reference bond lengths and
     /// angles.
-    pub fn new<T: crate::geometry::Real>(topology: &Topology, elements: &[String], template: &[[T; 3]]) -> Self {
+    pub fn new<T: crate::geometry::Real>(
+        topology: &Topology,
+        elements: &[String],
+        template: &[[T; 3]],
+    ) -> Self {
         let n = topology.n_atoms;
         let heavy: Vec<bool> = elements.iter().map(|e| e != "H").collect();
         let x: Vec<[f64; 3]> = template.iter().map(|p| p.map(|v| v.to_f64())).collect();
@@ -118,7 +122,11 @@ impl Checker {
                     }
                     _ => {
                         if heavy[i] && heavy[j] {
-                            contacts.push((i, j, vdw_radius(&elements[i]) + vdw_radius(&elements[j])));
+                            contacts.push((
+                                i,
+                                j,
+                                vdw_radius(&elements[i]) + vdw_radius(&elements[j]),
+                            ));
                             same_ring.push(ring_of[i] != usize::MAX && ring_of[i] == ring_of[j]);
                         } else if t >= 4 {
                             hydrogen.push((i, j));
@@ -127,7 +135,16 @@ impl Checker {
                 }
             }
         }
-        Self { n, heavy, bonds, angles, angle_in_ring, contacts, hydrogen, same_ring }
+        Self {
+            n,
+            heavy,
+            bonds,
+            angles,
+            angle_in_ring,
+            contacts,
+            hydrogen,
+            same_ring,
+        }
     }
 
     /// The validator's verdict on a conformer.
@@ -191,7 +208,10 @@ impl Checker {
             .iter()
             .zip(&self.same_ring)
             .any(|(&(i, j, r), &ring)| !ring && r - dist(x[i], x[j]) > target + 0.05)
-            || self.hydrogen.iter().any(|&(i, j)| dist(x[i], x[j]) < H_FLOOR as f64 - 0.05)
+            || self
+                .hydrogen
+                .iter()
+                .any(|&(i, j)| dist(x[i], x[j]) < H_FLOOR as f64 - 0.05)
     }
 }
 
@@ -244,7 +264,6 @@ pub fn tidy(checker: &Checker, topology: &Topology, x: &mut [[f32; 3]]) -> Tidie
                 for (a, d) in turned.iter_mut().zip(&delta) {
                     *a += d;
                 }
-
             }
         }
     }
@@ -270,18 +289,13 @@ pub fn tidy(checker: &Checker, topology: &Topology, x: &mut [[f32; 3]]) -> Tidie
         for step in 1..=150 {
             let mut g = vec![[0.0; 3]; n];
             checker.contact_energy(&y, TARGET, &mut g);
-            for ((i, j, d0), k) in checker
-                .bonds
-                .iter()
-                .map(|&b| (b, k_bond))
-                .chain(
-                    checker
-                        .angles
-                        .iter()
-                        .zip(&angle_targets)
-                        .map(|(&(i, j, _), &d0)| ((i, j, d0), k_angle)),
-                )
-            {
+            for ((i, j, d0), k) in checker.bonds.iter().map(|&b| (b, k_bond)).chain(
+                checker
+                    .angles
+                    .iter()
+                    .zip(&angle_targets)
+                    .map(|(&(i, j, _), &d0)| ((i, j, d0), k_angle)),
+            ) {
                 let v = sub(y[i], y[j]);
                 let d = norm(v);
                 let s = 2.0 * k * (d - d0) / d.max(1e-9);
@@ -300,7 +314,6 @@ pub fn tidy(checker: &Checker, topology: &Topology, x: &mut [[f32; 3]]) -> Tidie
                     y[a][c] -= lr * mh / (vh.sqrt() + ADAM_EPS);
                 }
             }
-
         }
     }
 
@@ -312,7 +325,11 @@ pub fn tidy(checker: &Checker, topology: &Topology, x: &mut [[f32; 3]]) -> Tidie
     for (o, p) in x.iter_mut().zip(&y) {
         *o = p.map(|v| v as f32);
     }
-    Tidied { before, after: checker.check(x), moved }
+    Tidied {
+        before,
+        after: checker.check(x),
+        moved,
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

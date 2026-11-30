@@ -2,6 +2,7 @@
 //! the deposited coordinates, beside the usual fit of the same glycan.
 //!
 //!   pdbwide_dep <model dir> <manifest.jsonl> <out.jsonl> <cpu|cuda> <site names, comma separated>
+#![allow(clippy::needless_range_loop)] // matrix-index loops read better here
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -41,6 +42,7 @@ fn site(model: &GlycoflowModel, site: &Value, priors: &PriorCache) -> Result<Val
     let field = |k: &str| site[k].as_str().ok_or(format!("site has no {k}"));
     let pdb = field("pdb")?;
     let build = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

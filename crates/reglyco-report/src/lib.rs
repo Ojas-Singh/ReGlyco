@@ -2872,6 +2872,7 @@ fn snfg_bond_svg(glycan: &GlycanSummary, torsion: &LinkageTorsion) -> Option<Str
         font_family: "Arial, Helvetica, sans-serif".into(),
         scale: 0.7,
         source_notation: None,
+        ..RenderOptions::default()
     };
     let mut selection = HighlightSelection::default();
     selection.node_indices.extend([donor_node, acceptor_node]);
@@ -4579,6 +4580,7 @@ END
         let mut structure = glysys::read_pdb_str(
             GAL_A16_GLC,
             &glysys::BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..glysys::BuildOptions::default()
@@ -4711,6 +4713,7 @@ END
         let structure = glysys::read_pdb_str(
             &GAL_A16_GLC.replace(" GLA G ", " GAL G "),
             &glysys::BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..glysys::BuildOptions::default()

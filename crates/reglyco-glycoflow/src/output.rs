@@ -299,6 +299,7 @@ pub fn fitted_structure(protein: &Structure, glycans: &[PlacedGlycan]) -> Result
     text.extend(g_conect);
     text.push("END".into());
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

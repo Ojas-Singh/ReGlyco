@@ -273,11 +273,7 @@ fn slot_frames(xr: &[V3]) -> Vec<M3> {
             let w = normalize(cross(a, b));
             let m = cross(w, u);
             // columns, to match the Python `torch.stack([u, cross(w,u), w], -1)`
-            [
-                [u[0], m[0], w[0]],
-                [u[1], m[1], w[1]],
-                [u[2], m[2], w[2]],
-            ]
+            [[u[0], m[0], w[0]], [u[1], m[1], w[1]], [u[2], m[2], w[2]]]
         })
         .collect()
 }
@@ -340,7 +336,8 @@ pub fn set_puckers(x: &mut [V3], rings: &[Ring], targets: &[[f64; PUCKER_DIM]]) 
         let inv_sqrt_n = 1.0 / (n as f64).sqrt();
         let xr_new: Vec<V3> = (0..n)
             .map(|j| {
-                let zt = scale2 * (target[0] * cb[j] + target[1] * sb[j]) + target[2] * ab[j] * inv_sqrt_n;
+                let zt = scale2 * (target[0] * cb[j] + target[1] * sb[j])
+                    + target[2] * ab[j] * inv_sqrt_n;
                 add(xr[j], scale(normal, zt - z[j]))
             })
             .collect();
