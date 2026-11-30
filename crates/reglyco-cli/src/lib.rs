@@ -2247,8 +2247,18 @@ fn discover_glycan_sites(
         else {
             continue;
         };
-        let sugar_root = parse_site(&format!("{chain}:{number}"))?;
-        let Some(link) = attachment_links.get(&sugar_root).cloned() else {
+        // crabWURCS names the protein residue (0.4.1), or the root sugar of a glycan whose
+        // bond to it the file does not record.
+        let attached = parse_site(&format!("{chain}:{number}"))?;
+        let Some(link) = attachment_links
+            .get(&attached)
+            .or_else(|| {
+                attachment_links
+                    .values()
+                    .find(|link| link.protein_residue == attached)
+            })
+            .cloned()
+        else {
             // A disconnected sugar (for example the FRU ligand in 6S2G) is
             // intentionally not a remodeling site.
             continue;

@@ -879,8 +879,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "crabwurcs-core",
  "crabwurcs-iupac",
@@ -892,8 +892,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs-core"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "hashbrown 0.15.5",
  "indexmap",
@@ -905,8 +905,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs-iupac"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "crabwurcs-core",
  "nom",
@@ -917,8 +917,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs-mol"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "chematic",
  "crabwurcs-core",
@@ -928,8 +928,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs-pdb"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "crabwurcs-core",
  "crabwurcs-iupac",
@@ -942,8 +942,8 @@ dependencies = [
 
 [[package]]
 name = "crabwurcs-snfg"
-version = "0.4.0"
-source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.0#d68a710cb409c8cfe59c11b310cd632b3a770ea6"
+version = "0.4.1"
+source = "git+https://github.com/Ojas-Singh/crabWURCS?tag=v0.4.1#d2f9d38a9f7b04dbd3a2f04bc2c75cf9d4921b16"
 dependencies = [
  "crabwurcs-core",
  "crabwurcs-iupac",
