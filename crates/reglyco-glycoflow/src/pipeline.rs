@@ -18,8 +18,8 @@ use reglyco_density::site_likelihood::{
 };
 
 use crate::cartesian::{
-    CartesianFit, DataWeight, RestraintOptions, Restraints, cartesian_refine,
-    cartesian_refine_all, cartesian_refine_traced, refine_weighted_up,
+    CartesianFit, DataWeight, RestraintOptions, Restraints, cartesian_refine, cartesian_refine_all,
+    cartesian_refine_traced, refine_weighted_up,
 };
 use crate::counter::CounterSnapshot;
 use crate::error::{Result, invalid};

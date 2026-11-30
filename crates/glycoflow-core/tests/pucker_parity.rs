@@ -37,8 +37,7 @@ struct Fixtures {
 fn load() -> Fixtures {
     let path: PathBuf = PathBuf::from(std::env::var("GLYCOFLOW_RUST_DIR").expect(common::IGNORE))
         .join("fixtures/pucker.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).expect("fixture json")
 }
 
@@ -156,7 +155,11 @@ fn set_pucker_is_idempotent() {
         set_puckers(&mut twice, &rings, &case.target);
         for (i, (a, b)) in once.iter().zip(&twice).enumerate() {
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            assert!(d < 1e-9, "{} atom {i} moved {d:.3e} A on re-application", case.name);
+            assert!(
+                d < 1e-9,
+                "{} atom {i} moved {d:.3e} A on re-application",
+                case.name
+            );
         }
     }
 }

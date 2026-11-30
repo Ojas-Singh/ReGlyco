@@ -94,8 +94,14 @@ fn ring_velocity_matches_python() {
             worst_v = worst_v.max(e_v);
             worst_q = worst_q.max(e_q);
         }
-        assert!(worst_q < 1e-4, "[{dev_name}] ring velocity off by {worst_q}");
-        assert!(worst_v < 1e-4, "[{dev_name}] torsion velocity off by {worst_v}");
+        assert!(
+            worst_q < 1e-4,
+            "[{dev_name}] ring velocity off by {worst_q}"
+        );
+        assert!(
+            worst_v < 1e-4,
+            "[{dev_name}] torsion velocity off by {worst_v}"
+        );
     }
 }
 
@@ -247,9 +253,15 @@ fn encode_matches_python() {
         let (tau0, q0) = s.encode(&tpl, &tau, Some(&fx.f32("enc_q")), 16).unwrap();
         let e_tau = max_ang(&tau0, &fx.f32("enc_tau0"));
         let e_q = max_abs(&q0, &fx.f32("enc_q0"));
-        println!("{:20} encode: prior torsions {e_tau:.2e} rad, ring shapes {e_q:.2e}", fx.name);
+        println!(
+            "{:20} encode: prior torsions {e_tau:.2e} rad, ring shapes {e_q:.2e}",
+            fx.name
+        );
         w_tau = w_tau.max(e_tau);
         w_q = w_q.max(e_q);
     }
-    assert!(w_tau < 1e-3 && w_q < 1e-3, "encode differs: {w_tau} rad, {w_q}");
+    assert!(
+        w_tau < 1e-3 && w_q < 1e-3,
+        "encode differs: {w_tau} rad, {w_q}"
+    );
 }

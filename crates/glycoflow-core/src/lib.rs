@@ -42,6 +42,8 @@ pub use builder::BuiltGlycan;
 pub use error::{Error, Result};
 pub use library::ResidueLibrary;
 pub use model::{ModelConfig, ModelMeta, TorsionFlowNet};
-pub use pucker::{ring_cycles, ring_pucker, ring_puckers, set_puckers, Ring, PUCKER_DIM, PUCKER_SCALE};
+pub use pucker::{
+    ring_cycles, ring_pucker, ring_puckers, set_puckers, Ring, PUCKER_DIM, PUCKER_SCALE,
+};
 pub use sampler::{Method, SampleOptions};
 pub use topology::{Glycan, Topology, Vocab};

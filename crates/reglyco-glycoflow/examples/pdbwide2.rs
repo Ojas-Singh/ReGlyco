@@ -64,6 +64,7 @@ use reglyco_glycoflow::known::{
     CHAIR_TOLERANCE, GeometryError, KnownAtoms, hybrid, pose_from_atoms,
 };
 use reglyco_glycoflow::output::{PlacedGlycan, ResidueNaming, glycan_pdb};
+use reglyco_glycoflow::pipeline::density_problem;
 use reglyco_glycoflow::problem::{SiteProblem, V3, dihedral};
 use reglyco_glycoflow::sidechain::{AsnSideChain, asn_side_chains};
 use reglyco_glycoflow::site::{
@@ -72,7 +73,6 @@ use reglyco_glycoflow::site::{
 use reglyco_glycoflow::workflow::{
     SiteFit, SiteRequest, extend_one, extension_report, fit_one, place_one, site_report,
 };
-use reglyco_glycoflow::pipeline::density_problem;
 use reglyco_glycoflow::{
     ComputeDevice, GlycoflowModel, PriorCache, WorkflowInput, WorkflowOptions,
 };
@@ -607,7 +607,14 @@ fn linkage_torsions(p: &SiteProblem, deposit: &[Option<V3>], x: &[V3]) -> Vec<Va
         .collect();
     let dep: Vec<Option<f64>> = quads
         .iter()
-        .map(|q| Some(dihedral(deposit[q[0]]?, deposit[q[1]]?, deposit[q[2]]?, deposit[q[3]]?)))
+        .map(|q| {
+            Some(dihedral(
+                deposit[q[0]]?,
+                deposit[q[1]]?,
+                deposit[q[2]]?,
+                deposit[q[3]]?,
+            ))
+        })
         .collect();
     let fit_pct = prior.percentiles(&fit);
     let dep_pct = prior.percentiles(&dep.iter().map(|v| v.unwrap_or(0.0)).collect::<Vec<_>>());
@@ -738,7 +745,10 @@ fn moved_under(x: &[V3], keep: &[bool], c1: usize, to: V3) -> Vec<V3> {
         q.extend([b, neg(b)]);
     }
     if p.len() < 6 {
-        return x.iter().map(|v| [0, 1, 2].map(|k| v[k] + to[k] - x[c1][k])).collect();
+        return x
+            .iter()
+            .map(|v| [0, 1, 2].map(|k| v[k] + to[k] - x[c1][k]))
+            .collect();
     }
     let (r, _) = superpose(&p, &q);
     x.iter()
@@ -1020,7 +1030,15 @@ fn fit_site(
             if std::env::var("PDBWIDE_PROBE").is_ok() {
                 // the log-likelihood of a model in the unseen map
                 let unseen = map2.as_ref().and_then(|m| {
-                    density_problem(&fit.site, model, m, fit.sigma.selected, fit.resolution, &problem_options).ok()
+                    density_problem(
+                        &fit.site,
+                        model,
+                        m,
+                        fit.sigma.selected,
+                        fit.resolution,
+                        &problem_options,
+                    )
+                    .ok()
                 });
                 let held_out = |x: &[V3]| match &unseen {
                     Some(q) => format!(" unseen {:.2}", q.placed_terms(x, 0.0, None).0.loglik),
@@ -1040,7 +1058,12 @@ fn fit_site(
                     let r = Restraints::new(p, b.template, restraints);
                     eprintln!(
                         "  probe basin #{k} (weight {}): loglik {:8.2} prior {:6.2} restraint {:7.2} rmsd {:.2}{}",
-                        b.data_weight, b.terms.loglik, b.terms.e_prior, b.e_restraint, rmsd(&b.x), held_out(&b.x)
+                        b.data_weight,
+                        b.terms.loglik,
+                        b.terms.e_prior,
+                        b.e_restraint,
+                        rmsd(&b.x),
+                        held_out(&b.x)
                     );
                     // PDBWIDE_PROBE_OUT=<dir>: the model of every weight, for cross-validation
                     let dump = |w: f64, x: &[V3]| -> Result<(), Error> {
@@ -1054,14 +1077,20 @@ fn fit_site(
                             x,
                         }])?;
                         std::fs::create_dir_all(&dir)?;
-                        let tag = if k == fit.outcome.best { "selected" } else { "known" };
+                        let tag = if k == fit.outcome.best {
+                            "selected"
+                        } else {
+                            "known"
+                        };
                         std::fs::write(format!("{dir}/{name}.{tag}.w{w}.pdb"), text)?;
                         Ok(())
                     };
                     dump(0.0, &b.x).expect("probe model");
                     let mut x = b.x.clone();
                     for w in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0] {
-                        let c = cartesian_refine_weighted(p, &x, b.template, 600, lr, restraints, w, None, None);
+                        let c = cartesian_refine_weighted(
+                            p, &x, b.template, 600, lr, restraints, w, None, None,
+                        );
                         dump(w, &c.x).expect("probe model");
                         eprintln!(
                             "    x{w:<3}: loglik {:8.2} prior {:6.2} att {:5.2} contact {:.4} restraint {:7.1} bonds {:.4} 1-3 {:.4} ring {:4.1} rmsd {:.2}{}",
@@ -1335,7 +1364,10 @@ fn fit_site(
                 let supported = assessed.supported();
                 let held = |d: &BTreeMap<String, f64>| -> BTreeMap<String, f64> {
                     let of = |(p, l): (&String, &f64)| (p.clone(), *l);
-                    d.iter().filter(|(p, _)| supported.contains(*p)).map(of).collect()
+                    d.iter()
+                        .filter(|(p, _)| supported.contains(*p))
+                        .map(of)
+                        .collect()
                 };
                 let costs_nothing = trans
                     && (force
@@ -1354,7 +1386,9 @@ fn fit_site(
                 }));
                 let options = trial.options.clone();
                 let seconds = t.elapsed().as_secs_f64();
-                let found = (side, rebuilt, r_fit, r_assessed, new_level, options, seconds);
+                let found = (
+                    side, rebuilt, r_fit, r_assessed, new_level, options, seconds,
+                );
                 if accepted {
                     taken = Some(found);
                     break;
@@ -1514,8 +1548,8 @@ fn fit_site(
         // the layer is refused when a residue the map supported loses its support to it, or a
         // residue in density a good part of its density
         let g_supported = g_assessed.supported();
-        let costs = !built.is_subset(&g_supported)
-            || loses_density(&assessed.density, &g_assessed.density);
+        let costs =
+            !built.is_subset(&g_supported) || loses_density(&assessed.density, &g_assessed.density);
         let accepted: Vec<String> = frontier
             .iter()
             .map(|(p, _)| p.clone())

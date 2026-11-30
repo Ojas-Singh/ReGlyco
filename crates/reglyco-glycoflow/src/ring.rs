@@ -365,7 +365,11 @@ mod tests {
                     .map(|n| ring.atoms.iter().copied().find(|&i| g.atom_names[i] == *n))
                     .collect();
                 let Some(named) = named else { continue };
-                let l = g.res_names[named[0]].chars().nth(1).unwrap().is_ascii_lowercase();
+                let l = g.res_names[named[0]]
+                    .chars()
+                    .nth(1)
+                    .unwrap()
+                    .is_ascii_lowercase();
                 for x in &g.templates {
                     let t = chair_theta(&std::array::from_fn(|k| x[named[k]].map(f64::from)));
                     worst = worst.max(if l { 180.0 - t } else { t });

@@ -364,12 +364,7 @@ impl<'l, 'c, 'd> Assembly<'l, 'c, 'd> {
                     } else {
                         resname[1..].to_string()
                     };
-                    (
-                        code,
-                        resname,
-                        format!("{path}/m{ppos}"),
-                        None,
-                    )
+                    (code, resname, format!("{path}/m{ppos}"), None)
                 }
             };
             let res_index = self.out.residue_codes.len();

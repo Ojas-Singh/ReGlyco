@@ -5,12 +5,12 @@
 mod common;
 
 use common::*;
+use glycoflow_core::guidance::ClashGuidance;
 use glycoflow_core::model::Precision;
 use glycoflow_core::pucker::ring_puckers;
 use glycoflow_core::quality::{tidy, Checker};
 use glycoflow_core::rng::{ring_prior, uniform_torsions, SplitMix64};
 use glycoflow_core::sampler::{SampleOptions, Sampler};
-use glycoflow_core::guidance::ClashGuidance;
 use glycoflow_core::Glycan;
 
 #[test]

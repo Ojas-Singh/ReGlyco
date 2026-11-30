@@ -393,11 +393,7 @@ pub fn regularise_templates(problem: &mut SiteProblem) {
 
 /// Objective of placed coordinates (psi_N and torsions measured on `x`), without restraints;
 /// `g` receives d(total)/dx. Returns (terms, psi_N).
-pub fn coordinate_objective(
-    problem: &SiteProblem,
-    x: &[V3],
-    g: Option<&mut [V3]>,
-) -> (Terms, f64) {
+pub fn coordinate_objective(problem: &SiteProblem, x: &[V3], g: Option<&mut [V3]>) -> (Terms, f64) {
     coordinate_objective_weighted(problem, x, g, 1.0, None)
 }
 
