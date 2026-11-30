@@ -162,6 +162,7 @@ fn load(name: &str) -> Loaded {
     .unwrap();
     let text = std::fs::read_to_string(fx["pdb"].as_str().unwrap()).unwrap();
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

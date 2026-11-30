@@ -827,6 +827,7 @@ mod tests {
     fn names_decide_the_sequence_and_coordinates_are_reported() {
         let text = include_str!("../test-data/8vm1_asn92_glycan.pdb");
         let options = glysys::BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..glysys::BuildOptions::default()

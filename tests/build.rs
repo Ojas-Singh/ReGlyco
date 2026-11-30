@@ -19,6 +19,7 @@ END
 
 fn options() -> BuildOptions {
     BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

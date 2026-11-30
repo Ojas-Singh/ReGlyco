@@ -1405,6 +1405,7 @@ fn run_refine(arguments: RefineArgs) -> anyhow::Result<()> {
         .solvate
         .then(|| {
             SystemBuilder::new(BuildOptions {
+                lone_residues: true,
                 overwrite: arguments.overwrite,
                 ..BuildOptions::default()
             })
@@ -2882,6 +2883,7 @@ fn verify_relaxed_glycans(
 
 fn build_options(overwrite: bool, no_water: bool, no_ions: bool) -> BuildOptions {
     let mut options = BuildOptions {
+        lone_residues: true,
         overwrite,
         ..BuildOptions::default()
     };
@@ -2896,6 +2898,7 @@ fn build_options(overwrite: bool, no_water: bool, no_ions: bool) -> BuildOptions
 
 fn dry_options(overwrite: bool) -> BuildOptions {
     BuildOptions {
+        lone_residues: true,
         overwrite,
         add_water: false,
         add_ions: false,

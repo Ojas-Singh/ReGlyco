@@ -4580,6 +4580,7 @@ END
         let mut structure = glysys::read_pdb_str(
             GAL_A16_GLC,
             &glysys::BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..glysys::BuildOptions::default()
@@ -4712,6 +4713,7 @@ END
         let structure = glysys::read_pdb_str(
             &GAL_A16_GLC.replace(" GLA G ", " GAL G "),
             &glysys::BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..glysys::BuildOptions::default()

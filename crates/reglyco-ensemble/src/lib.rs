@@ -6453,6 +6453,7 @@ pub fn complete_receptor_for_energy(
     builder: &glysys::SystemBuilder,
 ) -> Result<Structure> {
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..builder.options().clone()
@@ -8076,6 +8077,7 @@ fn squared_distance(first: Vec3, second: Vec3) -> f64 {
 
 fn dry_options() -> BuildOptions {
     BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

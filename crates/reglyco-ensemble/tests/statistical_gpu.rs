@@ -9,6 +9,7 @@ use reglyco_ensemble::{ensemble_from_pdb, gpu, sample_attached_ensemble_with_can
 fn independent_chain_gpu_geometry_preserves_seeded_transitions() {
     pollster::block_on(async {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..Default::default()
@@ -84,6 +85,7 @@ fn independent_chain_gpu_geometry_preserves_seeded_transitions() {
 #[test]
 fn minimized_collection_keeps_prepared_chemistry_and_hydrogens() {
     let options = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..Default::default()
@@ -150,6 +152,7 @@ fn minimized_collection_keeps_prepared_chemistry_and_hydrogens() {
 fn sampled_energy_objectives_dispatch_gpu_and_export_cpu_energies() {
     pollster::block_on(async {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..Default::default()

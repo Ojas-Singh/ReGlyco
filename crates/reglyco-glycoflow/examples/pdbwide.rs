@@ -62,6 +62,7 @@ fn fit_site(
     let field = |k: &str| site[k].as_str().ok_or(format!("site has no {k}"));
     let (name, pdb) = (field("name")?, field("pdb")?);
     let build = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

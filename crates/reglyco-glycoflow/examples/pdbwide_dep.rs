@@ -41,6 +41,7 @@ fn site(model: &GlycoflowModel, site: &Value, priors: &PriorCache) -> Result<Val
     let field = |k: &str| site[k].as_str().ok_or(format!("site has no {k}"));
     let pdb = field("pdb")?;
     let build = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

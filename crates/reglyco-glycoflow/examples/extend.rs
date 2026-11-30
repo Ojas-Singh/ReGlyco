@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let model = GlycoflowModel::load(std::path::Path::new(&a[1]), device, Precision::F32)?;
     let build = BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         ..BuildOptions::default()

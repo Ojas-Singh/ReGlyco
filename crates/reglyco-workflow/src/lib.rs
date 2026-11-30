@@ -605,6 +605,7 @@ fn emit(
 
 fn build_options(request: &ReGlycoRunRequestV1) -> BuildOptions {
     BuildOptions {
+        lone_residues: true,
         add_water: false,
         add_ions: false,
         seed: request.options.seed,
@@ -7221,6 +7222,7 @@ END
     #[test]
     fn ensemble_models_reuse_the_first_parse_exactly() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -7256,6 +7258,7 @@ END
     #[test]
     fn ensemble_output_budget_reports_the_supported_frame_count() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -7399,6 +7402,7 @@ END
 
     fn occupied_structure() -> Structure {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -7492,6 +7496,7 @@ END
     #[test]
     fn replacement_uses_explicit_residue_fallback_and_preserves_insertion_codes() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -7699,6 +7704,7 @@ END
         let mut structure = read_pdb_str(
             GAL_A16_GLC,
             &BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..BuildOptions::default()
@@ -8011,6 +8017,7 @@ END
         let structure = read_pdb_str(
             LINKAGE,
             &BuildOptions {
+                lone_residues: true,
                 add_water: false,
                 add_ions: false,
                 ..BuildOptions::default()
@@ -8210,6 +8217,7 @@ END
     #[test]
     fn prepares_proline_from_the_structure_not_the_request_residue_name() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -8236,6 +8244,7 @@ END
     #[test]
     fn reports_proline_conversion_provenance() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
@@ -8397,6 +8406,7 @@ END
     #[test]
     fn strict_build_fallback_promotes_complete_candidate_to_partial_result() {
         let options = BuildOptions {
+            lone_residues: true,
             add_water: false,
             add_ions: false,
             ..BuildOptions::default()
