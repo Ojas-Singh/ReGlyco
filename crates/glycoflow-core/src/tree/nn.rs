@@ -319,6 +319,7 @@ pub(crate) fn silu(x: &mut [f32]) {
 /// clamped to [-4, 4]): accurate to about 1e-7 and, unlike `libm`'s `erff`, free of branches, so the loops over it
 /// vectorise.
 #[inline(always)]
+#[cfg_attr(all(target_arch = "wasm32", target_feature = "simd128"), allow(dead_code))]
 pub(crate) fn erf_f32(x: f32) -> f32 {
     const A: [f32; 5] = [
         0.000_229_050_658_613_506_46,

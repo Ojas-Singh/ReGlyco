@@ -47,7 +47,7 @@ use place::{place, Driver, Geometry};
 /// unless the run is smaller. A batch amortises the weights, which come from main memory once per batch (the network is
 /// 128 MB): 16 conformers at a time cost about 1.6 times what 128 do. The result does not depend on the partition.
 const MAX_CHUNK: usize = 128;
-const MIN_CHUNK: usize = 16;
+const MIN_CHUNK: usize = 8;
 /// Memory the keys and values of the placed sugars may take per batch (bytes).
 const CACHE_BUDGET: usize = 64 << 20;
 
