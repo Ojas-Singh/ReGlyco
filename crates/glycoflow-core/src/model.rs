@@ -53,8 +53,36 @@ pub struct ModelMeta {
     pub elements: Vec<String>,
 }
 
+/// Which generation of model a `glycoflow.json` describes: the torsion flow model (v8 and earlier, no `kind` field) or
+/// the autoregressive tree model (v9, `"kind": "tree"`, see [`crate::tree`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelKind {
+    /// `TorsionFlowNet` ([`ModelMeta`], [`crate::sampler`])
+    Flow,
+    /// `TreeNet` ([`crate::tree::TreeMeta`], [`crate::tree::TreeModel`])
+    Tree,
+}
+
+impl ModelKind {
+    /// The kind a model's `glycoflow.json` declares (absent = [`ModelKind::Flow`]).
+    pub fn of_json(s: &str) -> Result<Self> {
+        let v: serde_json::Value = serde_json::from_str(s)?;
+        match v.get("kind").and_then(|k| k.as_str()) {
+            None | Some("flow") => Ok(ModelKind::Flow),
+            Some("tree") => Ok(ModelKind::Tree),
+            Some(other) => Err(Error::Invalid(format!("unknown model kind {other:?}"))),
+        }
+    }
+}
+
 impl ModelMeta {
     pub fn from_json_str(s: &str) -> Result<Self> {
+        if ModelKind::of_json(s)? == ModelKind::Tree {
+            return Err(Error::Invalid(
+                "this is a v9 model (kind \"tree\"): load it with glycoflow_core::tree::TreeModel, not TorsionFlowNet"
+                    .into(),
+            ));
+        }
         let m: ModelMeta = serde_json::from_str(s)?;
         // The checkpoint's table has to agree with ours position by position, but may be shorter:
         // a heavy-atom checkpoint predates the H entry, and an element it never saw is one it is

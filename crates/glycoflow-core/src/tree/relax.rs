@@ -1,0 +1,155 @@
+//! Relaxation of a rebuilt conformer (`scripts/tree_polish.py`, `tree_deploy.polish`): Adam on the heavy atoms with
+//! elastic restraints of every distance up to three bonds (and inside a residue) and a repulsion between the atoms four
+//! or more bonds apart that are closer than a floor. The gradient is analytic, and the far pairs come from a neighbour
+//! list that is rebuilt before any atom could have moved far enough to make a missing pair matter.
+
+use super::meta::PolishSettings;
+use crate::geometry::P3;
+use crate::topology::Topology;
+
+/// The restrained and the repelled pairs of a glycan's heavy atoms (indices into the heavy-atom list).
+#[derive(Clone, Debug)]
+pub struct RelaxPairs {
+    pub n_heavy: usize,
+    /// (i, j, weight), i < j, row-major order
+    pub local: Vec<(u32, u32, f32)>,
+    /// (i, j), i < j
+    pub far: Vec<(u32, u32)>,
+}
+
+impl RelaxPairs {
+    pub fn new(topology: &Topology, res_ids: &[i64], heavy: &[usize], s: &PolishSettings) -> Self {
+        let n = topology.n_atoms;
+        let nh = heavy.len();
+        let mut local = Vec::new();
+        let mut far = Vec::new();
+        for i in 0..nh {
+            for j in i + 1..nh {
+                let td = topology.topo_dist[heavy[i] * n + heavy[j]];
+                let same = res_ids[heavy[i]] == res_ids[heavy[j]];
+                if td <= 3 || same {
+                    local.push((i as u32, j as u32, if td <= 2 { s.w_near } else { s.w_far }));
+                } else if td >= 4 {
+                    far.push((i as u32, j as u32));
+                }
+            }
+        }
+        Self {
+            n_heavy: nh,
+            local,
+            far,
+        }
+    }
+}
+
+#[inline]
+fn dist(a: P3, b: P3) -> f32 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Energy of `y` against the rest lengths `d_ref` (one per local pair): restraints plus repulsion.
+pub fn relax_energy(p: &RelaxPairs, d_ref: &[f32], y: &[P3], s: &PolishSettings) -> f32 {
+    let mut e = 0f32;
+    for (&(i, j, w), &d0) in p.local.iter().zip(d_ref) {
+        let d = dist(y[i as usize], y[j as usize]);
+        e += w * (d - d0) * (d - d0);
+    }
+    let mut rep = 0f32;
+    for &(i, j) in &p.far {
+        let f = dist(y[i as usize], y[j as usize]);
+        if f < s.floor {
+            rep += (s.floor - f) * (s.floor - f);
+        }
+    }
+    e + s.w_rep * rep
+}
+
+/// Rest lengths of the restrained pairs in conformer `x`.
+pub fn rest_lengths(p: &RelaxPairs, x: &[P3]) -> Vec<f32> {
+    p.local
+        .iter()
+        .map(|&(i, j, _)| dist(x[i as usize], x[j as usize]))
+        .collect()
+}
+
+/// Relax one conformer's heavy atoms in place with `steps` Adam steps; the distances of the input are the restraints'
+/// rest lengths. Returns the number of neighbour-list builds.
+pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> usize {
+    let n = p.n_heavy;
+    assert_eq!(x.len(), n);
+    let d_ref = rest_lengths(p, x);
+    let (b1, b2, eps) = (0.9f64, 0.999f64, 1e-8f32);
+    let skin = 1.5f32;
+    let mut m = vec![[0f32; 3]; n];
+    let mut v = vec![[0f32; 3]; n];
+    let mut grad = vec![[0f32; 3]; n];
+    let mut list: Vec<(u32, u32)> = Vec::new();
+    let mut built_at = x.to_vec();
+    let mut builds = 0;
+    let mut stale = true;
+    for t in 1..=steps {
+        if !stale {
+            let lim = (skin * 0.5) * (skin * 0.5);
+            stale = x.iter().zip(&built_at).any(|(a, b)| {
+                let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > lim
+            });
+        }
+        if stale {
+            let cut = s.floor + skin;
+            list.clear();
+            list.extend(
+                p.far
+                    .iter()
+                    .copied()
+                    .filter(|&(i, j)| dist(x[i as usize], x[j as usize]) < cut),
+            );
+            built_at.copy_from_slice(x);
+            builds += 1;
+            stale = false;
+        }
+        for g in grad.iter_mut() {
+            *g = [0.0; 3];
+        }
+        for (&(i, j, w), &d0) in p.local.iter().zip(&d_ref) {
+            let (i, j) = (i as usize, j as usize);
+            let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
+            let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+            if d > 0.0 {
+                let c = 2.0 * w * (d - d0) / d;
+                for k in 0..3 {
+                    grad[i][k] += c * diff[k];
+                    grad[j][k] -= c * diff[k];
+                }
+            }
+        }
+        for &(i, j) in &list {
+            let (i, j) = (i as usize, j as usize);
+            let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
+            let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+            if d < s.floor && d > 0.0 {
+                let c = -2.0 * s.w_rep * (s.floor - d) / d;
+                for k in 0..3 {
+                    grad[i][k] += c * diff[k];
+                    grad[j][k] -= c * diff[k];
+                }
+            }
+        }
+        // torch.optim.Adam (lr, betas (0.9, 0.999), eps 1e-8, no weight decay)
+        let bc1 = 1.0 - b1.powi(t as i32);
+        let bc2 = 1.0 - b2.powi(t as i32);
+        let step_size = (s.lr as f64 / bc1) as f32;
+        let bc2_sqrt = bc2.sqrt() as f32;
+        for a in 0..n {
+            for k in 0..3 {
+                let g = grad[a][k];
+                m[a][k] += (g - m[a][k]) * (1.0 - b1 as f32);
+                v[a][k] = v[a][k] * b2 as f32 + (1.0 - b2 as f32) * g * g;
+                let denom = v[a][k].sqrt() / bc2_sqrt + eps;
+                x[a][k] -= step_size * m[a][k] / denom;
+            }
+        }
+    }
+    builds
+}
