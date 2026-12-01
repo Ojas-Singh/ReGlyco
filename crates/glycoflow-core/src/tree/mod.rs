@@ -18,6 +18,8 @@
 //! This is a port of `glycoflow/tree.py` and `glycoflow/tree_deploy.py`; `docs/TREE.md` describes the file formats and the
 //! parity tests.
 
+#![allow(clippy::needless_range_loop, clippy::excessive_precision)]
+
 pub mod draw;
 pub mod geom;
 pub mod hydrogens;
@@ -41,8 +43,13 @@ pub use tables::{TreeTables, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS};
 use net::TreeNet;
 use place::{place, Driver, Geometry};
 
-/// Conformers evaluated together (one batch through every matrix product). Results do not depend on it.
-const CHUNK: usize = 16;
+/// Conformers evaluated together (one batch through every matrix product) are at most this many, and at least `MIN_CHUNK`
+/// unless the run is smaller. A batch amortises the weights, which come from main memory once per batch (the network is
+/// 128 MB): 16 conformers at a time cost about 1.5 times what 64 do. The result does not depend on the partition.
+const MAX_CHUNK: usize = 64;
+const MIN_CHUNK: usize = 16;
+/// Memory the keys and values of the placed sugars may take per batch (bytes).
+const CACHE_BUDGET: usize = 96 << 20;
 
 /// What to return and which slice of the ensemble.
 #[derive(Clone, Debug)]
@@ -217,9 +224,10 @@ impl TreeModel {
                 opts.start + count
             )));
         }
-        let starts: Vec<usize> = (opts.start..opts.start + count).step_by(CHUNK).collect();
+        let chunk = self.chunk_size(g, count);
+        let starts: Vec<usize> = (opts.start..opts.start + count).step_by(chunk).collect();
         let run = |s: &usize| -> Vec<Row> {
-            let m = CHUNK.min(opts.start + count - s);
+            let m = chunk.min(opts.start + count - s);
             self.chunk(g, seed, *s, m, opts)
         };
         #[cfg(feature = "parallel")]
@@ -249,6 +257,22 @@ impl TreeModel {
             n_sugars: g.tables.n_sugars,
             n_slots: g.tables.n_slots,
         })
+    }
+
+    /// Conformers per batch: the run is split over the threads that will work on it, in batches of 16 to 64, fewer when
+    /// the glycan is so large that the keys and values of a batch would take too much memory.
+    fn chunk_size(&self, g: &TreeGlycan, count: usize) -> usize {
+        #[cfg(feature = "parallel")]
+        let threads = rayon::current_num_threads().max(1);
+        #[cfg(not(feature = "parallel"))]
+        let threads = 1;
+        let cfg = &self.meta.config;
+        let per_conformer = 4 * cfg.dec_depth * (g.tables.n_sugars + 1) * cfg.dim * 4;
+        let by_memory = (CACHE_BUDGET / per_conformer.max(1)).max(1);
+        count
+            .div_ceil(threads)
+            .clamp(MIN_CHUNK, MAX_CHUNK)
+            .min(by_memory)
     }
 
     /// Conformers `first .. first + m` of the run, as rows.

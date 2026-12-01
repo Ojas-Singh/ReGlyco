@@ -421,7 +421,7 @@ pub(crate) fn place(
             refresh_frames(&xs, &mut frames);
         }
     }
-    if let (Geometry::Rebuilt, Some(out)) = (&geometry, final_x.as_deref_mut()) {
+    if let (Geometry::Rebuilt, Some(out)) = (&geometry, final_x.as_mut()) {
         out.clear();
         for bi in 0..b {
             out.extend(rebuild(

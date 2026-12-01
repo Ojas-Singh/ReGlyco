@@ -1,7 +1,7 @@
 //! Sample conformers of a glycan with a v9 (tree) model and write them as a multi-model PDB.
 //!
 //!     cargo run --release --example tree_sample -- --model DIR --sequence DGalpb1-4DGlcpNAcb1-OH --n 64 --seed 0 \
-//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] --out out.pdb
+//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] [--raw coords.f32] --out out.pdb
 //!     cargo run --release --example tree_sample -- --model DIR --sequence ... --n 64 --bench
 //!
 //! `DIR` is a model directory written by `scripts/export_tree_rust.py` (glycoflow.safetensors, glycoflow.json,
@@ -81,6 +81,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         g.tables.n_sugars,
         t1.elapsed().as_secs_f64()
     );
+    if let Some(raw) = arg(&args, "--raw") {
+        // the coordinates as little-endian f32, conformer after conformer, unaligned (for comparing builds)
+        let bytes: Vec<u8> = ens
+            .coords
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        std::fs::write(raw, bytes)?;
+    }
     let names: Vec<String> = ens
         .atoms
         .iter()

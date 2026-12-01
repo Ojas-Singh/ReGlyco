@@ -11,9 +11,26 @@ use super::meta::{TreeConfig, TreeConstants};
 use super::nn::{attend_one, gelu, norm_rows, sigmoid, silu, Lin, Ln};
 use crate::error::{Error, Result};
 
-/// Tensors of a safetensors file by name: (shape, f32 data).
-pub(crate) struct Weights {
-    map: HashMap<String, (Vec<usize>, Vec<f32>)>,
+/// The tensors of a safetensors file, converted to f32 one at a time as they are taken (a model is 128 MB: the whole
+/// file is never held twice).
+pub(crate) struct Weights<'a> {
+    data: &'a [u8],
+    map: HashMap<String, Entry>,
+    /// elements of the tensors handed out so far
+    pub taken: usize,
+}
+
+struct Entry {
+    shape: Vec<usize>,
+    dtype: Dtype,
+    range: (usize, usize),
+}
+
+#[derive(Clone, Copy)]
+enum Dtype {
+    F32,
+    F16,
+    Bf16,
 }
 
 fn half_to_f32(b: u16) -> f32 {
@@ -43,9 +60,9 @@ fn half_to_f32(b: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-impl Weights {
-    /// Parse a safetensors buffer (F32, F16 or BF16 tensors; everything is held as f32).
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
+impl<'a> Weights<'a> {
+    /// Index a safetensors buffer (F32, F16 or BF16 tensors).
+    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
         let bad = |m: &str| Error::Invalid(format!("safetensors: {m}"));
         if bytes.len() < 8 {
             return Err(bad("file too short"));
@@ -73,48 +90,68 @@ impl Weights {
             let off = info["data_offsets"]
                 .as_array()
                 .ok_or_else(|| bad("no offsets"))?;
-            let (a, b) = (
+            let range = (
                 off[0].as_u64().unwrap_or(0) as usize,
                 off[1].as_u64().unwrap_or(0) as usize,
             );
-            let raw = data
-                .get(a..b)
-                .ok_or_else(|| bad("tensor data out of range"))?;
-            let vals: Vec<f32> = match info["dtype"].as_str().unwrap_or("") {
-                "F32" => raw
-                    .chunks_exact(4)
-                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                    .collect(),
-                "F16" => raw
-                    .chunks_exact(2)
-                    .map(|c| half_to_f32(u16::from_le_bytes(c.try_into().unwrap())))
-                    .collect(),
-                "BF16" => raw
-                    .chunks_exact(2)
-                    .map(|c| {
-                        f32::from_bits((u16::from_le_bytes(c.try_into().unwrap()) as u32) << 16)
-                    })
-                    .collect(),
+            let dtype = match info["dtype"].as_str().unwrap_or("") {
+                "F32" => Dtype::F32,
+                "F16" => Dtype::F16,
+                "BF16" => Dtype::Bf16,
                 other => return Err(bad(&format!("unsupported dtype {other} for {name}"))),
             };
-            if vals.len() != shape.iter().product::<usize>() {
-                return Err(bad(&format!("{name}: size does not match its shape")));
+            let width = match dtype {
+                Dtype::F32 => 4,
+                _ => 2,
+            };
+            if data.get(range.0..range.1).is_none()
+                || range.1 - range.0 != width * shape.iter().product::<usize>()
+            {
+                return Err(bad(&format!("{name}: data does not match its shape")));
             }
-            map.insert(name.clone(), (shape, vals));
+            map.insert(
+                name.clone(),
+                Entry {
+                    shape,
+                    dtype,
+                    range,
+                },
+            );
         }
-        Ok(Self { map })
+        Ok(Self {
+            data,
+            map,
+            taken: 0,
+        })
     }
 
     pub fn take(&mut self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
-        let (s, v) = self
+        let e = self
             .map
             .remove(name)
             .ok_or_else(|| Error::Invalid(format!("missing weight {name}")))?;
-        if s != shape {
+        if e.shape != shape {
             return Err(Error::Invalid(format!(
-                "weight {name} has shape {s:?}, expected {shape:?}"
+                "weight {name} has shape {:?}, expected {shape:?}",
+                e.shape
             )));
         }
+        let raw = &self.data[e.range.0..e.range.1];
+        let v: Vec<f32> = match e.dtype {
+            Dtype::F32 => raw
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect(),
+            Dtype::F16 => raw
+                .chunks_exact(2)
+                .map(|c| half_to_f32(u16::from_le_bytes(c.try_into().unwrap())))
+                .collect(),
+            Dtype::Bf16 => raw
+                .chunks_exact(2)
+                .map(|c| f32::from_bits((u16::from_le_bytes(c.try_into().unwrap()) as u32) << 16))
+                .collect(),
+        };
+        self.taken += v.len();
         Ok(v)
     }
 
@@ -139,7 +176,6 @@ impl Weights {
 
 /// `tree.AttnBlock`: pre-norm attention of x over a context, then a feed-forward.
 pub(crate) struct AttnBlock {
-    pub heads: usize,
     pub nq: Ln,
     pub nk: Ln,
     pub nf: Ln,
@@ -151,9 +187,8 @@ pub(crate) struct AttnBlock {
 }
 
 impl AttnBlock {
-    fn load(w: &mut Weights, name: &str, dim: usize, heads: usize, ff_mult: usize) -> Result<Self> {
+    fn load(w: &mut Weights, name: &str, dim: usize, ff_mult: usize) -> Result<Self> {
         Ok(Self {
-            heads,
             nq: w.norm(&format!("{name}.nq"), dim)?,
             nk: w.norm(&format!("{name}.nk"), dim)?,
             nf: w.norm(&format!("{name}.nf"), dim)?,
@@ -256,6 +291,8 @@ pub(crate) struct TreeNet {
     pub bos_v: Vec<Vec<f32>>,
     pub rbf_dist_centers: Vec<f32>,
     pub rbf_dmin_centers: Vec<f32>,
+    /// parameters read from the file
+    pub n_params: usize,
 }
 
 /// Output of the topology encoder: sugar tokens, pair track and slot identities of one glycan.
@@ -321,14 +358,13 @@ impl TreeNet {
             .map(|i| w.embedding(&format!("emb_tok.{i}"), cfg.n_atom_names, dh))
             .collect::<Result<Vec<_>>>()?;
         let content = (0..cfg.dec_depth)
-            .map(|l| AttnBlock::load(&mut w, &format!("content.{l}"), ds, heads, ff))
+            .map(|l| AttnBlock::load(&mut w, &format!("content.{l}"), ds, ff))
             .collect::<Result<Vec<_>>>()?;
         let query = (0..cfg.dec_depth)
-            .map(|l| AttnBlock::load(&mut w, &format!("query.{l}"), ds, heads, ff))
+            .map(|l| AttnBlock::load(&mut w, &format!("query.{l}"), ds, ff))
             .collect::<Result<Vec<_>>>()?;
-        let slot_heads = consts.head_dim_slots;
         let slot_blocks = (0..cfg.slot_depth)
-            .map(|l| AttnBlock::load(&mut w, &format!("slot_blocks.{l}"), dh, slot_heads, ff))
+            .map(|l| AttnBlock::load(&mut w, &format!("slot_blocks.{l}"), dh, ff))
             .collect::<Result<Vec<_>>>()?;
         let m = cfg.mixtures;
         let lh = cfg.dec_depth * heads;
@@ -371,10 +407,12 @@ impl TreeNet {
             content,
             query,
             slot_blocks,
+            n_params: 0,
             cfg: cfg.clone(),
             consts: consts.clone(),
         };
         let mut net = net;
+        net.n_params = w.taken;
         // the start token's keys and values in every query layer
         for blk in &net.query {
             let kv = blk.kv.apply(&blk.nk.apply(&net.bos, 1), 1);
@@ -384,33 +422,9 @@ impl TreeNet {
         Ok(net)
     }
 
-    /// Number of f32 parameters held (for reporting).
+    /// Number of parameters read from the weights file (the encoder blocks' unused `ada` weights are not exported).
     pub fn n_parameters(&self) -> usize {
-        let lin = |l: &Lin| l.k * l.n + l.b.len();
-        let ln = |l: &Ln| l.g.len() + l.b.len();
-        let attn = |b: &AttnBlock| {
-            ln(&b.nq)
-                + ln(&b.nk)
-                + ln(&b.nf)
-                + lin(&b.q)
-                + lin(&b.kv)
-                + lin(&b.out)
-                + lin(&b.ff0)
-                + lin(&b.ff2)
-        };
-        self.content
-            .iter()
-            .chain(&self.query)
-            .chain(&self.slot_blocks)
-            .map(attn)
-            .sum::<usize>()
-            + self
-                .emb_atom
-                .iter()
-                .chain(&self.emb_link)
-                .chain(&self.emb_tok)
-                .map(Vec::len)
-                .sum::<usize>()
+        self.n_params
     }
 
     /// The topology encoder (`TreeNet.encode` for one glycan; the result is shared by every conformer).

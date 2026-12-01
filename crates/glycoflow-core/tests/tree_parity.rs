@@ -18,7 +18,7 @@ use glycoflow_core::builder::BuiltGlycan;
 use glycoflow_core::tree::{
     hydrogens::{hydrogen_frames, place_hydrogens},
     relax::{relax, relax_energy, rest_lengths, RelaxPairs},
-    TreeModel, TreeOptions, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS,
+    TreeModel, TreeOptions, KIND_ANGLE, KIND_PUCK, KIND_TORS,
 };
 use glycoflow_core::ResidueLibrary;
 use safetensors::{Dtype, SafeTensors};
@@ -64,9 +64,6 @@ impl Fixture {
             arrays,
         }
     }
-    fn has(&self, k: &str) -> bool {
-        self.arrays.contains_key(k)
-    }
     fn shape(&self, k: &str) -> Vec<usize> {
         self.arrays
             .get(k)
@@ -110,9 +107,6 @@ impl Fixture {
     }
     fn usizes(&self, k: &str) -> Vec<usize> {
         self.i64(k).into_iter().map(|v| v as usize).collect()
-    }
-    fn sequence(&self) -> &str {
-        &self.meta["name_seq"]
     }
 }
 
@@ -332,13 +326,13 @@ fn geometry_matches_python() {
         }
         // the template's own values, rebuilt coordinates from random values and from the sampled ones
         let etv = max_abs(&m.slot_values(&g, &g.template), &fx.f32("template_values"));
-        let (rv, rx) = (fx.f32("rb_vals"), fx.p3("rb_x"));
-        let mut er = 0f32;
+        let (rv, rx, r64) = (fx.f32("rb_vals"), fx.p3("rb_x"), fx.p3("rb_x_f64"));
+        let (mut er, mut e64_rust, mut e64_py) = (0f32, 0f32, 0f32);
         for k in 0..s {
-            er = er.max(max_dist(
-                &m.rebuild(&g, &rv[k * r * v..(k + 1) * r * v]),
-                &rx[k * n..(k + 1) * n],
-            ));
+            let ours = m.rebuild(&g, &rv[k * r * v..(k + 1) * r * v]);
+            er = er.max(max_dist(&ours, &rx[k * n..(k + 1) * n]));
+            e64_rust = e64_rust.max(max_dist(&ours, &r64[k * n..(k + 1) * n]));
+            e64_py = e64_py.max(max_dist(&rx[k * n..(k + 1) * n], &r64[k * n..(k + 1) * n]));
         }
         let (pv, px) = (fx.f32("rp_vals"), fx.p3("rb_x_sampled"));
         for k in 0..s {
@@ -348,7 +342,8 @@ fn geometry_matches_python() {
             ));
         }
         println!(
-            "{name:20} geo_features {eg:.2e}  slot_values {es:.2e} (template {etv:.2e})  rebuild {er:.2e} A"
+            "{name:20} geo_features {eg:.2e}  slot_values {es:.2e} (template {etv:.2e})  rebuild {er:.2e} A \
+             (against a float64 rebuild: rust {e64_rust:.1e}, python float32 {e64_py:.1e})"
         );
         worst = (
             worst.0.max(eg),
@@ -526,16 +521,26 @@ fn relaxation_matches_python() {
             e_ps += e_out_py[k];
             rust_out.extend(y);
         }
-        let (si_py, so_py) = (severe(&g.pairs, &xin, nh), severe(&g.pairs, &py_out, nh));
-        let so_rs = severe(&g.pairs, &rust_out, nh);
-        let sev = fx.f32("po_severe");
+        // severe clashes (heavy pairs four or more bonds apart below 2.2 A) on 64 conformers, relaxed by both
+        let (sv_in, sv_out) = (fx.p3("sv_in"), fx.p3("sv_out"));
+        let mut sv_rs = Vec::new();
+        for k in 0..sv_in.len() / nh {
+            let mut y = sv_in[k * nh..(k + 1) * nh].to_vec();
+            relax(&g.pairs, &mut y, s.steps, s);
+            sv_rs.extend(y);
+        }
+        let (si_py, so_py) = (severe(&g.pairs, &sv_in, nh), severe(&g.pairs, &sv_out, nh));
+        let so_rs = severe(&g.pairs, &sv_rs, nh);
+        let sev = fx.f32("sv_severe");
         assert!(
             (si_py.0 - sev[0]).abs() < 1e-6 && (so_py.0 - sev[2]).abs() < 1e-6,
             "{name}: severe counts agree with Python's"
         );
+        let _ = (&xin, &py_out, &rust_out);
         println!(
             "{name:20} 5 steps: max |dx| {d5:.2e} A, energy rel {e_rel5:.1e} (input energy rel {e_rel_in:.1e}); \
-             300 steps: energy rust {:.3e} python {:.3e} (mean per conformer); severe in {:.2}/{:.2} -> python {:.2}/{:.2} rust {:.2}/{:.2}",
+             300 steps: energy rust {:.3e} python {:.3e} (mean per conformer); \
+             clashes on 64 inputs (share of conformers with one / pairs per conformer) in {:.2}/{:.2} -> python {:.2}/{:.2} rust {:.2}/{:.2}",
             e_rs / sc as f32,
             e_ps / sc as f32,
             si_py.0,

@@ -99,8 +99,8 @@ mod tests {
                 c += x.cos();
                 s += x.sin();
             }
-            // E cos = I1(k)/I0(k)
-            let want = {
+            // E cos = I1(k)/I0(k): the series for small kappa, the asymptotic expansion for large
+            let want = if kappa < 50.0 {
                 let (mut i0, mut i1, mut t0, mut t1) = (0.0f64, 0.0f64, 1.0f64, kappa / 2.0);
                 for j in 0..400 {
                     i0 += t0;
@@ -109,6 +109,8 @@ mod tests {
                     t1 *= (kappa / 2.0).powi(2) / ((j + 1) as f64 * (j + 2) as f64);
                 }
                 i1 / i0
+            } else {
+                1.0 - 1.0 / (2.0 * kappa) - 1.0 / (8.0 * kappa * kappa)
             };
             let tol = 4.0 * (0.5 / n as f64).sqrt();
             assert!(

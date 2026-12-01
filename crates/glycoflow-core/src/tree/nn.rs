@@ -3,7 +3,9 @@
 //! Every output element is a sum over the input dimension in index order, whatever the number of rows, so a conformer's
 //! result does not depend on how many others share its batch (bit for bit).
 
-use crate::vmath::{exp_inplace, gelu_inplace, silu_inplace};
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use crate::vmath::gelu_inplace;
+use crate::vmath::{exp_inplace, silu_inplace};
 
 /// `a * b + c`, fused where the hardware has it (wasm32 and plain x86_64 have no cheap fused multiply-add).
 #[inline(always)]
@@ -211,25 +213,29 @@ pub(crate) fn gemm(
         b[..width].copy_from_slice(&bias[j0..j0 + width]);
         let panel = &wp[p * k * NR..(p + 1) * k * NR];
         let mut i0 = 0;
-        macro_rules! run {
-            ($mr:literal) => {{
-                let acc = tile::<$mr>(a, i0, k, panel, &b);
-                for (r, row) in acc.iter().enumerate() {
-                    out[(i0 + r) * n + j0..(i0 + r) * n + j0 + width]
-                        .copy_from_slice(&row[..width]);
-                }
-                i0 += $mr;
-            }};
-        }
         while i0 + 4 <= m {
-            run!(4);
+            store(&tile::<4>(a, i0, k, panel, &b), i0, n, j0, width, out);
+            i0 += 4;
         }
         match m - i0 {
-            3 => run!(3),
-            2 => run!(2),
-            1 => run!(1),
+            3 => store(&tile::<3>(a, i0, k, panel, &b), i0, n, j0, width, out),
+            2 => store(&tile::<2>(a, i0, k, panel, &b), i0, n, j0, width, out),
+            1 => store(&tile::<1>(a, i0, k, panel, &b), i0, n, j0, width, out),
             _ => {}
         }
+    }
+}
+
+fn store<const MR: usize>(
+    acc: &[[f32; NR]; MR],
+    i0: usize,
+    n: usize,
+    j0: usize,
+    width: usize,
+    out: &mut [f32],
+) {
+    for (r, row) in acc.iter().enumerate() {
+        out[(i0 + r) * n + j0..(i0 + r) * n + j0 + width].copy_from_slice(&row[..width]);
     }
 }
 
@@ -309,8 +315,44 @@ pub(crate) fn silu(x: &mut [f32]) {
     silu_inplace(x);
 }
 
+/// `erf(x)` for f32 by the rational approximation of Eigen / XLA (odd numerator over even denominator in `x^2`, input
+/// clamped to [-4, 4]): accurate to about 1e-7 and, unlike `libm`'s `erff`, free of branches, so the loops over it
+/// vectorise.
+#[inline(always)]
+pub(crate) fn erf_f32(x: f32) -> f32 {
+    const A: [f32; 5] = [
+        0.000_229_050_658_613_506_46,
+        0.003_408_291_010_710_950_6,
+        0.050_955_695_062_380_86,
+        0.185_208_322_399_761_45,
+        1.128_379_143_519_084,
+    ];
+    const B: [f32; 7] = [
+        -1.179_160_295_436_169_7e-7,
+        0.000_023_547_966_471_313_185,
+        0.001_017_962_527_891_488_5,
+        0.014_070_470_171_167_667,
+        0.110_985_051_782_853_62,
+        0.497_469_251_100_675_4,
+        1.0,
+    ];
+    let x = x.clamp(-4.0, 4.0);
+    let x2 = x * x;
+    let p = (((A[0] * x2 + A[1]) * x2 + A[2]) * x2 + A[3]) * x2 + A[4];
+    let q = (((((B[0] * x2 + B[1]) * x2 + B[2]) * x2 + B[3]) * x2 + B[4]) * x2 + B[5]) * x2 + B[6];
+    x * p / q
+}
+
+/// Exact (erf) GELU in place.
 pub(crate) fn gelu(x: &mut [f32]) {
-    gelu_inplace(x);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        gelu_inplace(x);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for v in x.iter_mut() {
+        *v = 0.5 * *v * (1.0 + erf_f32(*v * std::f32::consts::FRAC_1_SQRT_2));
+    }
 }
 
 /// `1 / (1 + exp(-x))` in place.
@@ -417,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn fast_erf_is_accurate() {
+        let mut worst = 0f32;
+        let mut x = -6.0f32;
+        while x < 6.0 {
+            worst = worst.max((erf_f32(x) - candle_core::cpu::erf::erf_f32(x)).abs());
+            x += 0.0007;
+        }
+        assert!(worst < 1e-6, "erf approximation error {worst}");
+    }
+
+    #[test]
     fn softmax_sums_to_one() {
         let mut x = [0.5f32, -1.0, 3.0, f32::NEG_INFINITY];
         softmax(&mut x);
@@ -462,5 +515,46 @@ mod bench {
             );
             std::hint::black_box(&out);
         }
+    }
+}
+
+#[cfg(test)]
+mod bench2 {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing"]
+    fn activation_speed() {
+        let n = 16 * 1536;
+        let base: Vec<f32> = (0..n)
+            .map(|i| ((i * 7919) % 1000) as f32 / 100.0 - 5.0)
+            .collect();
+        let time = |name: &str, f: &dyn Fn(&mut [f32])| {
+            let mut x = base.clone();
+            f(&mut x);
+            let t = std::time::Instant::now();
+            for _ in 0..50 {
+                x.copy_from_slice(&base);
+                f(&mut x);
+            }
+            println!(
+                "{name}: {:.1} us per {n} ({:.2} ns/elem)",
+                t.elapsed().as_secs_f64() / 50.0 * 1e6,
+                t.elapsed().as_secs_f64() / 50.0 / n as f64 * 1e9
+            );
+        };
+        time("gelu", &|x| gelu(x));
+        time("silu", &|x| silu(x));
+        time("sigmoid", &|x| sigmoid(x));
+        time("copy", &|_| {});
+        let mut o = vec![0f32; 16 * 384];
+        let t = std::time::Instant::now();
+        for _ in 0..200 {
+            norm_rows(&base[..16 * 384], 16, 384, &mut o);
+        }
+        println!(
+            "norm_rows 16x384: {:.1} us",
+            t.elapsed().as_secs_f64() / 200.0 * 1e6
+        );
     }
 }
