@@ -11,7 +11,7 @@ use crabwurcs_pdb::{NamePolicy, PdbReadOptions, PdbWarningKind, read_glycans_fro
 use glysys::{BuildOptions, ResidueId, SystemBuilder, read_pdb, write_pdb};
 use reglyco_build::{
     FetchedProtein, LinkageDefinition, ProteinFetchOptions, ProteinProvider, ProteinSource,
-    remove_glycan_at_site, scan_n_linked_sequons,
+    remove_glycan_at_site, scan_n_linked_sequons, set_root_chair,
 };
 use reglyco_core::{
     Anomer, GlycanQuery, GlycanSource, GlycosylationSite, ResidueNameFormat, SearchBudgetMode,
@@ -2232,6 +2232,7 @@ fn load_search_with_anomers(
                 ensemble_cache.insert(cache_key, ensemble.clone());
                 ensemble
             };
+            let ensemble = for_site(ensemble, &site, &protein)?;
             Ok(SearchSite {
                 site: GlycosylationSite { residue: site },
                 ensemble,
@@ -2659,6 +2660,24 @@ fn site_anomer(
     }
 }
 
+/// The ensemble as the residue at `site` carries it: C-mannose has its root ring in the chair of
+/// the crystals. A local bundle is used as it is.
+fn for_site(
+    mut ensemble: reglyco_core::GlycanEnsemble,
+    site: &ResidueId,
+    protein: &glysys::Structure,
+) -> anyhow::Result<reglyco_core::GlycanEnsemble> {
+    if !matches!(ensemble.query.source, GlycanSource::LocalBundle(_))
+        && let Some(residue) = protein
+            .residues()
+            .into_iter()
+            .find(|residue| residue.id == *site)
+    {
+        set_root_chair(&mut ensemble.conformers, &residue.name)?;
+    }
+    Ok(ensemble)
+}
+
 fn anomer_name(anomer: &Anomer) -> &'static str {
     match anomer {
         Anomer::Alpha => "alpha",
@@ -2719,6 +2738,7 @@ fn load_search_sites_with_format(
                 cache.insert(cache_key, ensemble.clone());
                 ensemble
             };
+            let ensemble = for_site(ensemble, &site, protein)?;
             Ok(SearchSite {
                 site: GlycosylationSite { residue: site },
                 ensemble,

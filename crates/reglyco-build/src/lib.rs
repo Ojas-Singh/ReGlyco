@@ -1,8 +1,11 @@
 //! Native, deterministic glycoprotein construction on top of GlySys.
 
+mod chair;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+pub use chair::{make_anomeric_bond_equatorial, set_root_chair};
 use glysys::{
     AtomId, BuildOptions, GlycanTree, GlycosylationSite as SystemGlycosylationSite, ResidueId,
     Structure, SystemBuilder, Vec3, read_pdb, read_pdb_str,
@@ -1486,8 +1489,9 @@ impl LinkageDefinition {
                 glycan_o5: "O5",
                 leaving_residue: "ROH",
                 leaving_atom: "O1",
-                bond_length: 1.54,
-                bond_angle_degrees: 123.0,
+                // Medians of the C-mannoses of PDB entries up to 2.5 A
+                bond_length: 1.51,
+                bond_angle_degrees: 128.0,
                 default_phi_degrees: 120.0,
                 default_psi_degrees: 0.0,
             }),
@@ -1650,7 +1654,8 @@ mod tests {
         let rule = LinkageDefinition::for_residue(&site, "TRP").unwrap();
         assert_eq!(rule.link_atom, "CD1");
         assert_eq!(rule.glycan_c1, "C1");
-        assert!((rule.bond_length - 1.54).abs() < 1.0e-12);
+        assert!((rule.bond_length - 1.51).abs() < 1.0e-12);
+        assert!((rule.bond_angle_degrees - 128.0).abs() < 1.0e-12);
     }
 
     #[test]
