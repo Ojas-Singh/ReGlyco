@@ -92,7 +92,7 @@ cargo test --release -p glycoflow-core --lib tree     # kernels, von Mises sampl
 
 | test | what it checks |
 |---|---|
-| `tables_match_python` | the integer tables (sugar tree, slots, rings and their substituents, tokens, ranks) are equal on eight glycans |
+| `tables_match_python` | the integer tables (sugar tree, slots, rings and their substituents, tokens, ranks) are equal on ten glycans (disaccharide, branched N-glycan core, 12-sugar sialylated biantennary, furanoses, sulfates, two GAG tetrasaccharides, 1-6 linkages, Man8) |
 | `encoder_matches_python` | encoder outputs (sugar tokens, pair track, slot identities) |
 | `geometry_matches_python` | pair features, `slot_values`, `rebuild` (against Python float32, and both against a float64 rebuild) |
 | `teacher_forced_matches_python` | mixture parameters of a teacher-forced pass, breadth-first and a random placement order |
