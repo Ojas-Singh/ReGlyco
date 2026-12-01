@@ -5,6 +5,7 @@ use crabsaxs::{
     BackgroundMode, ExperimentalCurve, FitOptions, MaximumEntropyOptions, PrOptions, ScaleMode,
 };
 use glysys::SystemBuilder;
+use reglyco_core::ResidueNameFormat;
 use reglyco_ensemble::sample_attached_ensemble;
 use reglyco_report::{
     Provenance, ReportAnalysis, SaxsAnalysis, SaxsCandidateVisual, SaxsCombinationAnalysis,
@@ -16,14 +17,14 @@ use reglyco_saxs::{
     reweight_ensemble,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::{
     EnergyArgs, ProteinArgs, ProviderArgs, dry_options, energy_search_config, fetch_protein,
-    load_ensemble, parse_site, query_for_source, write_json,
+    load_ensemble, parse_site, query_for_source, site_anomer, write_json,
 };
 
 #[derive(Debug, Args)]
@@ -361,10 +362,12 @@ fn run_occupancy(arguments: SaxsOccupancyArgs) -> Result<()> {
     }
     let experimental = read_experimental(&common)?;
     let candidate_visuals = candidate_visuals_for_sources(
-        sites
-            .iter()
-            .flat_map(|site| site.candidates.iter().map(|candidate| candidate.id.clone())),
-        &common.provider,
+        sites.iter().flat_map(|site| {
+            site.candidates
+                .iter()
+                .map(|candidate| (site.site.clone(), candidate.id.clone()))
+        }),
+        &common,
     )?;
     let combinations = enumerate_combinations(&sites, arguments.max_combinations)?;
     super::prepare_output(&common.output)?;
@@ -496,24 +499,43 @@ fn pr_options(common: &SaxsCommonArgs) -> PrOptions {
 
 fn candidate_visuals_for_sources<I>(
     sources: I,
-    provider: &ProviderArgs,
+    common: &SaxsCommonArgs,
 ) -> Result<Vec<SaxsCandidateVisual>>
 where
-    I: IntoIterator<Item = String>,
+    I: IntoIterator<Item = (String, String)>,
 {
-    let candidates = sources.into_iter().collect::<BTreeSet<_>>();
+    // The picture is drawn from the ensemble that is attached: one site per candidate.
+    let candidates = sources
+        .into_iter()
+        .map(|(site, candidate)| (candidate, site))
+        .collect::<BTreeMap<_, _>>();
+    let provider = &common.provider;
+    let protein = candidates
+        .keys()
+        .any(|candidate| !is_none_candidate(candidate))
+        .then(|| fetch_protein(&common.protein, &dry_options(false)))
+        .transpose()?;
     candidates
         .into_iter()
-        .map(|candidate| {
-            let snfg_svg = if is_none_candidate(&candidate) {
-                None
-            } else {
-                let query = query_for_source(&candidate, provider);
-                let ensemble = load_ensemble(&query, provider)?;
-                ensemble
-                    .conformers
-                    .first()
-                    .and_then(|conformer| snfg_svg_for_structure(&conformer.structure))
+        .map(|(candidate, site)| {
+            let snfg_svg = match protein.as_ref().filter(|_| !is_none_candidate(&candidate)) {
+                None => None,
+                Some(protein) => {
+                    let anomer = site_anomer(
+                        &parse_site(&site)?,
+                        &candidate,
+                        &protein.structure,
+                        provider,
+                        None,
+                    )?;
+                    let query =
+                        query_for_source(&candidate, provider, anomer, ResidueNameFormat::Pdb);
+                    let ensemble = load_ensemble(&query, provider)?;
+                    ensemble
+                        .conformers
+                        .first()
+                        .and_then(|conformer| snfg_svg_for_structure(&conformer.structure))
+                }
             };
             Ok(SaxsCandidateVisual {
                 candidate,
@@ -529,10 +551,7 @@ fn candidate_visuals_for_attachments(common: &SaxsCommonArgs) -> Result<Vec<Saxs
         return Ok(Vec::new());
     }
     let attachments = parse_attachments(&common.attachments)?;
-    candidate_visuals_for_sources(
-        attachments.into_iter().map(|(_, candidate)| candidate),
-        &common.provider,
-    )
+    candidate_visuals_for_sources(attachments, common)
 }
 
 fn load_models(
@@ -574,7 +593,12 @@ fn generate_models(
         .filter(|(_, candidate)| !is_none_candidate(candidate))
         .map(|(site, source)| format!("{site}={source}"))
         .collect::<Vec<_>>();
-    let attached = super::load_search_sites(&attached_specifications, &common.provider)?;
+    let attached = super::load_search_sites_with_format(
+        &attached_specifications,
+        &protein,
+        &common.provider,
+        ResidueNameFormat::Pdb,
+    )?;
     if attached.is_empty() {
         return Ok(vec![adapt_structure("protein", &protein)?]);
     }

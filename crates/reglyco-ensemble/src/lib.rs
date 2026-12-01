@@ -580,6 +580,26 @@ impl GlycoShapeProvider {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl GlycoShapeProvider {
+    /// The IUPAC name of a glycan's archetype, as GlycoShape gives it.
+    pub fn iupac(&self, identifier: &str) -> Result<String> {
+        let url = format!(
+            "{}/api/glycan/{identifier}",
+            self.api_base_url.trim_end_matches('/')
+        );
+        self.get(&url, "1")
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json::<serde_json::Value>)
+            .map_err(|error| EnsembleError::Remote(error.to_string()))?
+            .pointer("/archetype/iupac")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| EnsembleError::Metadata(format!("{identifier} has no IUPAC name")))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl EnsembleProvider for GlycoShapeProvider {
     fn load(&self, query: &GlycanQuery) -> Result<GlycanEnsemble> {
         let GlycanSource::GlyTouCan(identifier) = &query.source else {

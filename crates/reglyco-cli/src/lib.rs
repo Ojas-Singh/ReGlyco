@@ -16,6 +16,7 @@ use reglyco_build::{
 use reglyco_core::{
     Anomer, GlycanQuery, GlycanSource, GlycosylationSite, ResidueNameFormat, SearchBudgetMode,
     SearchBudgetResolution, SearchConfig, SearchScoringMode, SearchSelectionPolicy, SearchSite,
+    natural_root_anomer, root_sugar,
 };
 use reglyco_density::rcsb::{RcsbMapAcquisition, fetch_2fo_fc_map};
 use reglyco_density::{DensityMap, DensityScoreOptions, DensityScorer, DensityTarget};
@@ -272,6 +273,13 @@ struct EnsembleArgs {
     provider: ProviderArgs,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AnomerArg {
+    Natural,
+    Alpha,
+    Beta,
+}
+
 #[derive(Debug, Clone, Args)]
 struct ProviderArgs {
     /// GlycoShape API to fetch glycan ensembles from.
@@ -281,8 +289,12 @@ struct ProviderArgs {
     cache: PathBuf,
     #[arg(long)]
     offline: bool,
-    #[arg(long, default_value = "beta")]
-    anomer: String,
+    /// Anomer of the sugar bonded to the protein. `natural` takes the one of
+    /// the residue and that sugar: beta for N-glycans, alpha for C-mannose and
+    /// for GalNAc, Fuc, Man and Gal on Ser/Thr, beta for GlcNAc, Glc and Xyl there.
+    /// A local bundle is used as it is.
+    #[arg(long, value_enum, ignore_case = true, default_value_t = AnomerArg::Natural)]
+    anomer: AnomerArg,
     /// GlycoShape dataset level. Level 1 is public. Level 2 needs `reglyco
     /// login` with an account the GlycoShape team has given Level 2 access
     /// (and the current Level 2 terms accepted on the website). Level 3 is
@@ -688,6 +700,7 @@ fn run_build(arguments: BuildArgs) -> anyhow::Result<()> {
     specifications.extend(arguments.attachments);
     let sites = load_search_sites_with_format(
         &specifications,
+        &protein,
         &arguments.provider,
         arguments.output_format.residue_name_format(),
     )?;
@@ -826,6 +839,7 @@ fn run_ensemble(arguments: EnsembleArgs) -> anyhow::Result<()> {
         let protein = fetch_protein(&arguments.protein, &options)?.structure;
         let sites = load_search_sites_with_format(
             &arguments.attachments,
+            &protein,
             &arguments.provider,
             arguments.output_format.residue_name_format(),
         )?;
@@ -1055,7 +1069,12 @@ fn run_ensemble(arguments: EnsembleArgs) -> anyhow::Result<()> {
         .glycan
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("free-glycan mode requires --glycan"))?;
-    let query = query_for_source(glycan, &arguments.provider);
+    // A free glycan has no residue to take the natural anomer from.
+    let anomer = match arguments.provider.anomer {
+        AnomerArg::Alpha => Anomer::Alpha,
+        AnomerArg::Natural | AnomerArg::Beta => Anomer::Beta,
+    };
+    let query = query_for_source(glycan, &arguments.provider, anomer, ResidueNameFormat::Pdb);
     let ensemble = load_ensemble(&query, &arguments.provider)?;
     let summary = serde_json::json!({
         "conformers": ensemble.conformers.len(),
@@ -1642,7 +1661,17 @@ fn run_scan(arguments: ScanArgs) -> anyhow::Result<()> {
         println!("No unoccupied N-X-S/T sequons found");
         return Ok(());
     }
-    let query = query_for_source(&arguments.glycan, &arguments.provider);
+    // The scan attaches at Asn, whose natural anomer is beta.
+    let anomer = match arguments.provider.anomer {
+        AnomerArg::Alpha => Anomer::Alpha,
+        AnomerArg::Natural | AnomerArg::Beta => Anomer::Beta,
+    };
+    let query = query_for_source(
+        &arguments.glycan,
+        &arguments.provider,
+        anomer,
+        ResidueNameFormat::Pdb,
+    );
     let ensemble = load_ensemble(&query, &arguments.provider)?;
     let sites = sequons
         .iter()
@@ -2174,11 +2203,15 @@ fn load_search_with_anomers(
                 .split_once('=')
                 .ok_or_else(|| anyhow::anyhow!("--attach must use SITE=GLYCAN syntax"))?;
             let site = parse_site(site)?;
-            let query = query_for_source_with_anomer(
+            let anomer = site_anomer(
+                &site,
                 source,
+                &protein,
                 &arguments.provider,
                 anomer_overrides.and_then(|overrides| overrides.get(&site)),
-            );
+            )?;
+            let query =
+                query_for_source(source, &arguments.provider, anomer, ResidueNameFormat::Pdb);
             let cache_key = match &query.source {
                 GlycanSource::LocalBundle(path) => format!("local:{}", path.display()),
                 GlycanSource::GlyTouCan(identifier) => format!(
@@ -2571,41 +2604,123 @@ fn load_ensemble(
     }
 }
 
+/// The anomer to attach at `site`: the one asked for with `--anomer`, otherwise
+/// the natural one of the residue and the glycan's root sugar. `deposited` is
+/// the anomer of the glycan that is replaced, used where nature does not say.
+fn site_anomer(
+    site: &ResidueId,
+    source: &str,
+    protein: &glysys::Structure,
+    provider: &ProviderArgs,
+    deposited: Option<&Anomer>,
+) -> anyhow::Result<Anomer> {
+    match provider.anomer {
+        AnomerArg::Alpha => return Ok(Anomer::Alpha),
+        AnomerArg::Beta => return Ok(Anomer::Beta),
+        AnomerArg::Natural => {}
+    }
+    // The anomer of a local bundle is in its coordinates.
+    if Path::new(source).exists() {
+        return Ok(Anomer::Unknown);
+    }
+    let residue = protein
+        .residues()
+        .into_iter()
+        .find(|residue| residue.id == *site)
+        .ok_or_else(|| anyhow::anyhow!("the protein has no residue {site}"))?
+        .name;
+    let deposited = deposited.filter(|anomer| **anomer != Anomer::Unknown);
+    // Only a residue that carries both anomers needs the glycan's root sugar.
+    let natural = match natural_root_anomer(&residue, None) {
+        Some(anomer) if residue.trim().eq_ignore_ascii_case("ASN") => Ok(anomer),
+        _ => glycan_root_sugar(source, provider).and_then(|root| {
+            natural_root_anomer(&residue, root.as_deref()).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the natural anomer of {source} ({}) on {residue} {site} is not known",
+                    root.as_deref().unwrap_or("unknown root sugar")
+                )
+            })
+        }),
+    };
+    match (natural, deposited) {
+        (Ok(natural), Some(deposited)) if natural != *deposited => {
+            eprintln!(
+                "{residue} {site}: the glycan is deposited as {}, built as the natural {} (use --anomer to choose)",
+                anomer_name(deposited),
+                anomer_name(&natural)
+            );
+            Ok(natural)
+        }
+        (Ok(natural), _) => Ok(natural),
+        (Err(_), Some(deposited)) => Ok(deposited.clone()),
+        (Err(error), None) => {
+            Err(error.context("choose the anomer with --anomer alpha or --anomer beta"))
+        }
+    }
+}
+
+fn anomer_name(anomer: &Anomer) -> &'static str {
+    match anomer {
+        Anomer::Alpha => "alpha",
+        Anomer::Beta => "beta",
+        Anomer::Unknown => "unknown",
+    }
+}
+
+/// The root sugar of a GlycoShape glycan, kept in the cache for offline runs.
+fn glycan_root_sugar(source: &str, provider: &ProviderArgs) -> anyhow::Result<Option<String>> {
+    let directory = provider.cache.join("iupac");
+    let name: String = source
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let file = directory.join(format!("{}.txt", name.to_ascii_uppercase()));
+    let iupac = match std::fs::read_to_string(&file) {
+        Ok(iupac) => iupac,
+        Err(_) if provider.offline => {
+            anyhow::bail!("the name of {source} is not in the cache of this offline run")
+        }
+        Err(_) => {
+            let iupac = GlycoShapeProvider::new(&provider.api_base)?.iupac(source)?;
+            // The cache only saves a request.
+            let _ =
+                std::fs::create_dir_all(&directory).and_then(|()| std::fs::write(&file, &iupac));
+            iupac
+        }
+    };
+    Ok(root_sugar(&iupac).map(str::to_owned))
+}
+
 /// Load identical glycan sources once per command. Cloning a parsed ensemble
 /// is substantially cheaper than reparsing its multi-model PDB and preserves
 /// the existing owned `SearchSite` API.
-fn load_search_sites(
-    specifications: &[String],
-    provider: &ProviderArgs,
-) -> anyhow::Result<Vec<SearchSite>> {
-    load_search_sites_with_format(specifications, provider, ResidueNameFormat::Pdb)
-}
-
 fn load_search_sites_with_format(
     specifications: &[String],
+    protein: &glysys::Structure,
     provider: &ProviderArgs,
     format: ResidueNameFormat,
 ) -> anyhow::Result<Vec<SearchSite>> {
-    let mut cache = HashMap::<(String, ResidueNameFormat), reglyco_core::GlycanEnsemble>::new();
+    let mut cache =
+        HashMap::<(String, &'static str, ResidueNameFormat), reglyco_core::GlycanEnsemble>::new();
     specifications
         .iter()
         .map(|attachment| {
             let (site, source) = attachment
                 .split_once('=')
                 .ok_or_else(|| anyhow::anyhow!("--attach must use SITE=GLYCAN syntax"))?;
-            let cache_key = (source.to_owned(), format);
+            let site = parse_site(site)?;
+            let anomer = site_anomer(&site, source, protein, provider, None)?;
+            let cache_key = (source.to_owned(), anomer_name(&anomer), format);
             let ensemble = if let Some(ensemble) = cache.get(&cache_key) {
                 ensemble.clone()
             } else {
-                let query = query_for_source_with_format(source, provider, format);
+                let query = query_for_source(source, provider, anomer, format);
                 let ensemble = load_ensemble(&query, provider)?;
                 cache.insert(cache_key, ensemble.clone());
                 ensemble
             };
             Ok(SearchSite {
-                site: GlycosylationSite {
-                    residue: parse_site(site)?,
-                },
+                site: GlycosylationSite { residue: site },
                 ensemble,
             })
         })
@@ -2646,35 +2761,10 @@ fn fetch_protein(
     Ok(provider.fetch(&source, options)?)
 }
 
-fn query_for_source(source: &str, provider: &ProviderArgs) -> GlycanQuery {
-    query_for_source_with_format(source, provider, ResidueNameFormat::Pdb)
-}
-
-fn query_for_source_with_format(
+fn query_for_source(
     source: &str,
     provider: &ProviderArgs,
-    format: ResidueNameFormat,
-) -> GlycanQuery {
-    query_for_source_with_anomer_and_format(source, provider, None, format)
-}
-
-fn query_for_source_with_anomer(
-    source: &str,
-    provider: &ProviderArgs,
-    anomer_override: Option<&Anomer>,
-) -> GlycanQuery {
-    query_for_source_with_anomer_and_format(
-        source,
-        provider,
-        anomer_override,
-        ResidueNameFormat::Pdb,
-    )
-}
-
-fn query_for_source_with_anomer_and_format(
-    source: &str,
-    provider: &ProviderArgs,
-    anomer_override: Option<&Anomer>,
+    anomer: Anomer,
     format: ResidueNameFormat,
 ) -> GlycanQuery {
     let path = PathBuf::from(source);
@@ -2684,13 +2774,7 @@ fn query_for_source_with_anomer_and_format(
         } else {
             GlycanSource::GlyTouCan(source.into())
         },
-        anomer: anomer_override.cloned().unwrap_or_else(|| {
-            if provider.anomer.eq_ignore_ascii_case("alpha") {
-                Anomer::Alpha
-            } else {
-                Anomer::Beta
-            }
-        }),
+        anomer,
         format: format.api_segment().into(),
         level: provider.level.clone(),
     }
@@ -3045,7 +3129,7 @@ mod tests {
             api_base: "http://127.0.0.1:9".into(),
             cache: cache.clone(),
             offline: true,
-            anomer: "beta".into(),
+            anomer: super::AnomerArg::Natural,
             level: "1".into(),
         };
         let discovered = super::discover_glycan_sites(&structure, &provider);
@@ -3061,6 +3145,84 @@ mod tests {
             site.warnings,
             ["residue MAN B:3: named α-D-Manp, coordinates say β-D-Manp (anomer)"]
         );
+    }
+
+    /// Every command attaches the natural anomer unless `--anomer` says otherwise,
+    /// per site: the same glycan can be on Asn and on Ser. Root sugars come from the
+    /// offline cache.
+    #[test]
+    fn attaches_the_natural_anomer_by_default() {
+        use reglyco_core::Anomer;
+        let atom = |serial: u32, residue: &str, number: u32| {
+            format!(
+                "ATOM  {serial:>5}  CA  {residue} A{number:>4}    {:>8.3}   0.000   0.000  1.00 20.00           C\n",
+                f64::from(number) * 3.8
+            )
+        };
+        let text = atom(1, "ASN", 1) + &atom(2, "SER", 2) + &atom(3, "TRP", 3) + "END\n";
+        let protein = read_pdb_str(&text, &super::dry_options(false)).unwrap();
+        let cache =
+            std::env::temp_dir().join(format!("reglyco-anomer-test-{}", std::process::id()));
+        std::fs::create_dir_all(cache.join("iupac")).unwrap();
+        for (id, iupac) in [
+            ("GMAN", "GlcNAc(b1-2)Man"),
+            ("GNAC", "Gal(b1-4)GlcNAc"),
+            ("GTN", "Gal(b1-3)GalNAc"),
+        ] {
+            std::fs::write(cache.join("iupac").join(format!("{id}.txt")), iupac).unwrap();
+        }
+        let mut provider = super::ProviderArgs {
+            api_base: "http://127.0.0.1:9".into(),
+            cache: cache.clone(),
+            offline: true,
+            anomer: super::AnomerArg::Natural,
+            level: "1".into(),
+        };
+        let resolve = |provider: &super::ProviderArgs, site: &str, glycan: &str, deposited| {
+            super::site_anomer(
+                &parse_site(site).unwrap(),
+                glycan,
+                &protein,
+                provider,
+                deposited,
+            )
+        };
+        for (site, glycan, expected) in [
+            ("A:1", "GNAC", Anomer::Beta),
+            // Asn needs no name, so an offline run with a cached ensemble goes on.
+            ("A:1", "GOTHER", Anomer::Beta),
+            ("A:2", "GTN", Anomer::Alpha),
+            ("A:2", "gman", Anomer::Alpha),
+            ("A:2", "GNAC", Anomer::Beta),
+            ("A:3", "GMAN", Anomer::Alpha),
+        ] {
+            assert_eq!(
+                resolve(&provider, site, glycan, None).unwrap(),
+                expected,
+                "{site} {glycan}"
+            );
+        }
+        // Not known: an error that names the option, never a silent choice.
+        for (site, glycan) in [("A:3", "GNAC"), ("A:2", "GOTHER")] {
+            let error = format!("{:#}", resolve(&provider, site, glycan, None).unwrap_err());
+            assert!(error.contains("--anomer alpha"), "{error}");
+        }
+        // The anomer of a replaced glycan is used only where nature does not say.
+        let beta = Anomer::Beta;
+        assert_eq!(
+            resolve(&provider, "A:3", "GMAN", Some(&beta)).unwrap(),
+            Anomer::Alpha
+        );
+        assert_eq!(
+            resolve(&provider, "A:3", "GNAC", Some(&beta)).unwrap(),
+            Anomer::Beta
+        );
+        provider.anomer = super::AnomerArg::Beta;
+        assert_eq!(
+            resolve(&provider, "A:3", "GMAN", None).unwrap(),
+            Anomer::Beta
+        );
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 
     #[test]
