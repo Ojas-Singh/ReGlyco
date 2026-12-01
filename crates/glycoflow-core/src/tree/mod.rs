@@ -54,7 +54,8 @@ const CACHE_BUDGET: usize = 64 << 20;
 /// What to return and which slice of the ensemble.
 #[derive(Clone, Debug)]
 pub struct TreeOptions {
-    /// relax the heavy atoms (the production setting of `scripts/tree_polish.py`)
+    /// relax the heavy atoms: restraints on the local distances, every heavy pair three or more bonds apart pushed to a
+    /// van der Waals overlap the validity check accepts (see [`relax`])
     pub polish: bool,
     /// relaxation steps; 0 uses the model's setting (300)
     pub polish_steps: usize,
@@ -173,8 +174,13 @@ impl TreeModel {
         let heavy: Vec<usize> = (0..glycan.n_atoms())
             .filter(|&a| glycan.elements[a] != "H")
             .collect();
-        let pairs =
-            relax::RelaxPairs::new(&glycan.topology, &glycan.res_ids, &heavy, &self.meta.polish);
+        let pairs = relax::RelaxPairs::new(
+            &glycan.topology,
+            &glycan.res_ids,
+            &glycan.elements,
+            &heavy,
+            &self.meta.polish,
+        );
         let h_frames = hydrogens::hydrogen_frames(&glycan.elements, &glycan.bonds);
         Ok(TreeGlycan {
             glycan,

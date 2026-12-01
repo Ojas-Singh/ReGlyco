@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use glycoflow_core::builder::BuiltGlycan;
+use glycoflow_core::quality::Checker;
 use glycoflow_core::tree::{
     hydrogens::{hydrogen_frames, place_hydrogens},
     relax::{relax, relax_energy, rest_lengths, RelaxPairs},
@@ -459,7 +460,7 @@ fn severe(p: &RelaxPairs, x: &[[f32; 3]], nh: usize) -> (f32, f32) {
     for k in 0..b {
         let c = &x[k * nh..(k + 1) * nh];
         let n = p
-            .far
+            .distant
             .iter()
             .filter(|&&(i, j)| dist3(c[i as usize], c[j as usize]) < 2.2)
             .count();
@@ -474,6 +475,9 @@ fn severe(p: &RelaxPairs, x: &[[f32; 3]], nh: usize) -> (f32, f32) {
 fn relaxation_matches_python() {
     let m = model();
     let s = &m.meta().polish;
+    // the exported settings are the validity check's, not a copy that could drift
+    assert_eq!(s.vdw_margin, glycoflow_core::quality::TARGET as f32);
+    assert_eq!((s.w_rep, s.steps, s.repel_bonds), (100.0, 300, 3));
     for name in CASES {
         let fx = Fixture::load(name);
         let g = m.prepare(&built(&fx)).unwrap();
@@ -485,14 +489,24 @@ fn relaxation_matches_python() {
             .iter()
             .flat_map(|&(i, j, _)| [i as i64, j as i64])
             .collect();
-        let far: Vec<i64> = g
+        let repel: Vec<i64> = g
             .pairs
-            .far
+            .repel
+            .iter()
+            .flat_map(|&(i, j, _)| [i as i64, j as i64])
+            .collect();
+        let distant: Vec<i64> = g
+            .pairs
+            .distant
             .iter()
             .flat_map(|&(i, j)| [i as i64, j as i64])
             .collect();
         assert_eq!(local, fx.i64("po_local"), "{name}: restrained pairs");
-        assert_eq!(far, fx.i64("po_far"), "{name}: repelled pairs");
+        assert_eq!(repel, fx.i64("po_repel"), "{name}: repelled pairs");
+        assert_eq!(distant, fx.i64("po_distant"), "{name}: distant pairs");
+        let floors: Vec<f32> = g.pairs.repel.iter().map(|p| p.2).collect();
+        let e_floor = max_abs(&floors, &fx.f32("po_floor"));
+        assert!(e_floor < 1e-6, "{name}: floors differ by {e_floor}");
         let w: Vec<f32> = g.pairs.local.iter().map(|p| p.2).collect();
         assert_eq!(w, fx.f32("po_w"), "{name}: weights");
         assert_eq!(g.heavy, fx.usizes("heavy_idx"), "{name}: heavy atoms");
@@ -523,7 +537,7 @@ fn relaxation_matches_python() {
             e_ps += e_out_py[k];
             rust_out.extend(y);
         }
-        // severe clashes (heavy pairs four or more bonds apart below 2.2 A) on 64 conformers, relaxed by both
+        // severe clashes (heavy pairs four or more bonds apart below 2.2 A) on 128 conformers, relaxed by both
         let (sv_in, sv_out) = (fx.p3("sv_in"), fx.p3("sv_out"));
         let mut sv_rs = Vec::new();
         for k in 0..sv_in.len() / nh {
@@ -542,7 +556,7 @@ fn relaxation_matches_python() {
         println!(
             "{name:20} 5 steps: max |dx| {d5:.2e} A, energy rel {e_rel5:.1e} (input energy rel {e_rel_in:.1e}); \
              300 steps: energy rust {:.3e} python {:.3e} (mean per conformer); \
-             clashes on 64 inputs (share of conformers with one / pairs per conformer) in {:.2}/{:.2} -> python {:.2}/{:.2} rust {:.2}/{:.2}",
+             clashes on 128 inputs (share of conformers with one / pairs per conformer) in {:.2}/{:.2} -> python {:.2}/{:.2} rust {:.2}/{:.2}",
             e_rs / sc as f32,
             e_ps / sc as f32,
             si_py.0,
@@ -562,6 +576,85 @@ fn relaxation_matches_python() {
             "{name}: relaxation leaves more clashes than Python"
         );
     }
+}
+
+/// The crate's own validity check (`quality`), as the page sees a conformer: how many of 128 relaxed conformers it
+/// rejects (a bond more than 0.2 A off, or a hard van der Waals contact), against the Python check on the Python
+/// relaxation of the same inputs.
+#[test]
+#[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
+fn relaxation_leaves_no_more_rejected_conformers_than_python() {
+    let m = model();
+    let s = &m.meta().polish;
+    let (mut rust_total, mut py_total, mut count) = (0f32, 0f32, 0f32);
+    for name in CASES {
+        let fx = Fixture::load(name);
+        let g = m.prepare(&built(&fx)).unwrap();
+        let (n, nh) = (g.tables.n_atoms, g.heavy.len());
+        let checker = Checker::new(&g.glycan.topology, &g.glycan.elements, &g.template);
+        let rejected = |x: &[[f32; 3]]| -> f32 {
+            let b = x.len() / n;
+            (0..b)
+                .filter(|&k| !checker.check(&x[k * n..(k + 1) * n]).valid())
+                .count() as f32
+                / b as f32
+        };
+        let x_in = fx.p3("sv_x");
+        let b = x_in.len() / n;
+        let py = fx.f32("sv_rejected"); // Python's check: unrelaxed, relaxed, relaxed with the hydrogens re-placed
+                                        // the Python relaxation checked by the Rust checker (the two checkers agree)
+        let py_out_h = fx.p3("sv_out_h");
+        let (rej_in_rust_check, rej_py_rust_check) = (rejected(&x_in), rejected(&py_out_h));
+        // the Rust relaxation of the same inputs, heavy atoms only and with the hydrogens put back
+        let (mut out, mut out_h) = (Vec::new(), Vec::new());
+        for k in 0..b {
+            let mut y = x_in[k * n..(k + 1) * n].to_vec();
+            m.relax(&g, &mut y, s.steps);
+            out.extend_from_slice(&y);
+            place_hydrogens(&x_in[k * n..(k + 1) * n], &mut y, &g.h_frames);
+            out_h.extend(y);
+        }
+        let (rej_out, rej_out_h) = (rejected(&out), rejected(&out_h));
+        let hard_py = fx.f32("sv_hard");
+        println!(
+            "{name:20} {nh:3} heavy atoms, {b} conformers, rejected by the validity check: unrelaxed {:.3} (rust check {rej_in_rust_check:.3}); \
+             relaxed python {:.3} (rust check on it {rej_py_rust_check:.3}) rust {rej_out:.3}; with hydrogens re-placed python {:.3} rust {rej_out_h:.3}; \
+             hard contacts in python's: {:.3} -> {:.3}",
+            py[0], py[1], py[2], hard_py[0], hard_py[1]
+        );
+        assert!(
+            (rej_in_rust_check - py[0]).abs() < 1e-6,
+            "{name}: the checkers disagree on the unrelaxed conformers"
+        );
+        assert!(
+            (rej_py_rust_check - py[2]).abs() < 1e-6,
+            "{name}: the checkers disagree on Python's relaxed conformers"
+        );
+        // the hydrogens change no heavy atom, so the verdict is the same with them
+        assert_eq!(
+            rej_out, rej_out_h,
+            "{name}: re-placing the hydrogens changed the verdict"
+        );
+        rust_total += rej_out_h * b as f32;
+        py_total += py[2] * b as f32;
+        count += b as f32;
+        // Adam on a nearly flat energy is chaotic, so a conformer near the threshold may fall on either side: one
+        // conformer of 128 of slack per glycan; the total over all glycans must not be higher than Python's
+        assert!(
+            rej_out <= py[1] + 1.0 / b as f32 + 1e-6,
+            "{name}: rust rejects {rej_out}, python {}",
+            py[1]
+        );
+    }
+    println!(
+        "all glycans: rejected {:.4} (rust) against {:.4} (python)",
+        rust_total / count,
+        py_total / count
+    );
+    assert!(
+        rust_total <= py_total + 1e-6,
+        "rust rejects more conformers than python overall"
+    );
 }
 
 #[test]

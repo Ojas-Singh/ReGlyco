@@ -129,7 +129,11 @@ impl Default for TreeConstants {
     }
 }
 
-/// The relaxation of a rebuilt conformer (`scripts/tree_polish.py`, production setting).
+/// The relaxation of a rebuilt conformer (`scripts/tree_polish.py --vdw-margin 0.45 --w-rep 100 --steps 300`): Adam on
+/// elastic restraints of the heavy-atom distances up to `local_bonds` bonds (and inside a residue), and a repulsion of
+/// every heavy pair `repel_bonds` or more bonds apart (same residue or not) closer than the sum of the two van der Waals
+/// radii minus `vdw_margin`. The radii are those of [`crate::quality::vdw_radius`] and the margin defaults to
+/// [`crate::quality::TARGET`], the validity check's, so the relaxation aims at what the check accepts.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolishSettings {
     #[serde(default = "p_steps")]
@@ -138,14 +142,23 @@ pub struct PolishSettings {
     pub lr: f32,
     #[serde(default = "p_w_rep")]
     pub w_rep: f32,
-    /// pairs four or more bonds apart repel below this distance (angstrom)
-    #[serde(default = "p_floor")]
-    pub floor: f32,
-    /// restraint weight of a pair up to two bonds apart / three bonds apart (or in one residue)
+    /// angstrom subtracted from the radii sum to give the floor of a pair
+    #[serde(default = "p_margin")]
+    pub vdw_margin: f32,
+    /// the radii the exporter used (element -> angstrom); empty or equal to the crate's `vdw_radius`, else loading fails
+    #[serde(default)]
+    pub radii: std::collections::BTreeMap<String, f32>,
+    /// restraint weight of a pair up to `near_bonds` bonds apart / of the other restrained pairs
     #[serde(default = "p_w_near")]
     pub w_near: f32,
     #[serde(default = "p_w_far")]
     pub w_far: f32,
+    #[serde(default = "p_near")]
+    pub near_bonds: u8,
+    #[serde(default = "p_local")]
+    pub local_bonds: u8,
+    #[serde(default = "p_repel")]
+    pub repel_bonds: u8,
 }
 
 fn p_steps() -> usize {
@@ -155,16 +168,25 @@ fn p_lr() -> f32 {
     0.02
 }
 fn p_w_rep() -> f32 {
-    30.0
+    100.0
 }
-fn p_floor() -> f32 {
-    2.8
+fn p_margin() -> f32 {
+    crate::quality::TARGET as f32
 }
 fn p_w_near() -> f32 {
     100.0
 }
 fn p_w_far() -> f32 {
     30.0
+}
+fn p_near() -> u8 {
+    2
+}
+fn p_local() -> u8 {
+    3
+}
+fn p_repel() -> u8 {
+    3
 }
 
 impl Default for PolishSettings {
@@ -173,9 +195,13 @@ impl Default for PolishSettings {
             steps: p_steps(),
             lr: p_lr(),
             w_rep: p_w_rep(),
-            floor: p_floor(),
+            vdw_margin: p_margin(),
+            radii: Default::default(),
             w_near: p_w_near(),
             w_far: p_w_far(),
+            near_bonds: p_near(),
+            local_bonds: p_local(),
+            repel_bonds: p_repel(),
         }
     }
 }
@@ -215,7 +241,23 @@ impl TreeMeta {
                     .into(),
             ));
         }
+        let raw: serde_json::Value = serde_json::from_str(s)?;
+        if raw["polish"].get("floor").is_some() && raw["polish"].get("vdw_margin").is_none() {
+            return Err(Error::Invalid(
+                "this model directory has the earlier relaxation (a uniform floor on pairs four or more bonds apart); \
+                 export it again with the current scripts/export_tree_rust.py"
+                    .into(),
+            ));
+        }
         let m: TreeMeta = serde_json::from_str(s)?;
+        for (el, r) in &m.polish.radii {
+            if (crate::quality::vdw_radius(el) as f32 - r).abs() > 1e-6 {
+                return Err(Error::Invalid(format!(
+                    "the model's van der Waals radius of {el} ({r}) is not the validity check's ({})",
+                    crate::quality::vdw_radius(el)
+                )));
+            }
+        }
         if m.config.head != "mixture" {
             return Err(Error::Invalid(format!(
                 "only the mixture head is supported (this model has head {:?})",
@@ -287,5 +329,37 @@ mod tests {
             ),
             (2.03, 0.35, 300)
         );
+    }
+
+    #[test]
+    fn the_relaxation_takes_its_radii_and_margin_from_the_validity_check() {
+        use crate::quality::{vdw_radius, TARGET};
+        // defaults are the quality module's
+        assert_eq!(PolishSettings::default().vdw_margin, TARGET as f32);
+        let with = |polish: &str| {
+            v9().replacen(
+                r#""kind": "tree","#,
+                &format!(r#""kind": "tree", "polish": {polish},"#),
+                1,
+            )
+        };
+        let ok = TreeMeta::from_json_str(&with(
+            r#"{"vdw_margin": 0.45, "radii": {"C": 1.7, "O": 1.52, "H": 1.2}}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            (ok.polish.w_rep, ok.polish.repel_bonds, ok.polish.steps),
+            (100.0, 3, 300)
+        );
+        assert_eq!(ok.polish.radii["O"], vdw_radius("O") as f32);
+        // a radius that differs from the validity check's is refused, and so is the earlier uniform-floor setting
+        let e = TreeMeta::from_json_str(&with(r#"{"vdw_margin": 0.45, "radii": {"C": 1.8}}"#))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not the validity check's"), "{e}");
+        let e = TreeMeta::from_json_str(&with(r#"{"floor": 2.8, "w_rep": 30.0}"#))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("export it again"), "{e}");
     }
 }

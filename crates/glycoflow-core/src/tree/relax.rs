@@ -1,43 +1,72 @@
-//! Relaxation of a rebuilt conformer (`scripts/tree_polish.py`, `tree_deploy.polish`): Adam on the heavy atoms with
-//! elastic restraints of every distance up to three bonds (and inside a residue) and a repulsion between the atoms four
-//! or more bonds apart that are closer than a floor. The gradient is analytic, and the far pairs come from a neighbour
-//! list that is rebuilt before any atom could have moved far enough to make a missing pair matter.
+//! Relaxation of a rebuilt conformer (`scripts/tree_polish.py --vdw-margin 0.45 --w-rep 100`,
+//! `tree_deploy.polish`): Adam on the heavy atoms with elastic restraints of every distance up to three bonds (and
+//! inside a residue), and a repulsion of every heavy pair three or more bonds apart, in the same residue or not, that is
+//! closer than the sum of its two van der Waals radii minus a margin. The radii and the margin are the validity check's
+//! ([`crate::quality::vdw_radius`], [`crate::quality::TARGET`]), so the relaxation pushes every pair the check looks at
+//! to an overlap the check accepts. The gradient is analytic, and the repelled pairs come from a neighbour list that is
+//! rebuilt before any atom could have moved far enough to make a missing pair matter.
 
 use super::meta::PolishSettings;
 use crate::geometry::P3;
+use crate::quality::vdw_radius;
 use crate::topology::Topology;
 
 /// The restrained and the repelled pairs of a glycan's heavy atoms (indices into the heavy-atom list).
 #[derive(Clone, Debug)]
 pub struct RelaxPairs {
     pub n_heavy: usize,
-    /// (i, j, weight), i < j, row-major order
+    /// restrained pairs (i, j, weight), i < j, row-major order
     pub local: Vec<(u32, u32, f32)>,
-    /// (i, j), i < j
-    pub far: Vec<(u32, u32)>,
+    /// repelled pairs (i, j, floor): the floor is the radii sum minus the margin; a pair may also be restrained
+    pub repel: Vec<(u32, u32, f32)>,
+    /// heavy pairs four or more bonds apart in different residues: the pairs of the "severe clash" count (closer than
+    /// 2.2 A), which the relaxation does not use
+    pub distant: Vec<(u32, u32)>,
 }
 
 impl RelaxPairs {
-    pub fn new(topology: &Topology, res_ids: &[i64], heavy: &[usize], s: &PolishSettings) -> Self {
+    pub fn new(
+        topology: &Topology,
+        res_ids: &[i64],
+        elements: &[String],
+        heavy: &[usize],
+        s: &PolishSettings,
+    ) -> Self {
         let n = topology.n_atoms;
         let nh = heavy.len();
-        let mut local = Vec::new();
-        let mut far = Vec::new();
+        let radius: Vec<f32> = heavy
+            .iter()
+            .map(|&a| vdw_radius(&elements[a]) as f32)
+            .collect();
+        let (mut local, mut repel, mut distant) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..nh {
             for j in i + 1..nh {
                 let td = topology.topo_dist[heavy[i] * n + heavy[j]];
                 let same = res_ids[heavy[i]] == res_ids[heavy[j]];
-                if td <= 3 || same {
-                    local.push((i as u32, j as u32, if td <= 2 { s.w_near } else { s.w_far }));
-                } else if td >= 4 {
-                    far.push((i as u32, j as u32));
+                if td <= s.local_bonds || same {
+                    local.push((
+                        i as u32,
+                        j as u32,
+                        if td <= s.near_bonds {
+                            s.w_near
+                        } else {
+                            s.w_far
+                        },
+                    ));
+                }
+                if td >= s.repel_bonds {
+                    repel.push((i as u32, j as u32, radius[i] + radius[j] - s.vdw_margin));
+                }
+                if !same && td >= 4 {
+                    distant.push((i as u32, j as u32));
                 }
             }
         }
         Self {
             n_heavy: nh,
             local,
-            far,
+            repel,
+            distant,
         }
     }
 }
@@ -48,7 +77,7 @@ fn dist(a: P3, b: P3) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// Energy of `y` against the rest lengths `d_ref` (one per local pair): restraints plus repulsion.
+/// Energy of `y` against the rest lengths `d_ref` (one per restrained pair): restraints plus repulsion.
 pub fn relax_energy(p: &RelaxPairs, d_ref: &[f32], y: &[P3], s: &PolishSettings) -> f32 {
     let mut e = 0f32;
     for (&(i, j, w), &d0) in p.local.iter().zip(d_ref) {
@@ -56,10 +85,10 @@ pub fn relax_energy(p: &RelaxPairs, d_ref: &[f32], y: &[P3], s: &PolishSettings)
         e += w * (d - d0) * (d - d0);
     }
     let mut rep = 0f32;
-    for &(i, j) in &p.far {
+    for &(i, j, floor) in &p.repel {
         let f = dist(y[i as usize], y[j as usize]);
-        if f < s.floor {
-            rep += (s.floor - f) * (s.floor - f);
+        if f < floor {
+            rep += (floor - f) * (floor - f);
         }
     }
     e + s.w_rep * rep
@@ -80,11 +109,12 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
     assert_eq!(x.len(), n);
     let d_ref = rest_lengths(p, x);
     let (b1, b2, eps) = (0.9f64, 0.999f64, 1e-8f32);
+    // a pair outside the list at a build is at least `skin` beyond its floor; no atom has moved by half of that since
     let skin = 1.5f32;
     let mut m = vec![[0f32; 3]; n];
     let mut v = vec![[0f32; 3]; n];
     let mut grad = vec![[0f32; 3]; n];
-    let mut list: Vec<(u32, u32)> = Vec::new();
+    let mut list: Vec<(u32, u32, f32)> = Vec::new();
     let mut built_at = x.to_vec();
     let mut builds = 0;
     let mut stale = true;
@@ -97,13 +127,12 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
             });
         }
         if stale {
-            let cut = s.floor + skin;
             list.clear();
             list.extend(
-                p.far
+                p.repel
                     .iter()
                     .copied()
-                    .filter(|&(i, j)| dist(x[i as usize], x[j as usize]) < cut),
+                    .filter(|&(i, j, floor)| dist(x[i as usize], x[j as usize]) < floor + skin),
             );
             built_at.copy_from_slice(x);
             builds += 1;
@@ -124,12 +153,12 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
                 }
             }
         }
-        for &(i, j) in &list {
+        for &(i, j, floor) in &list {
             let (i, j) = (i as usize, j as usize);
             let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
             let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
-            if d < s.floor && d > 0.0 {
-                let c = -2.0 * s.w_rep * (s.floor - d) / d;
+            if d < floor && d > 0.0 {
+                let c = -2.0 * s.w_rep * (floor - d) / d;
                 for k in 0..3 {
                     grad[i][k] += c * diff[k];
                     grad[j][k] -= c * diff[k];

@@ -16,6 +16,14 @@ on the slots before it. The coordinates are rebuilt from a rigid template (the r
 with the pucker, bridge-angle and torsion setters, the heavy atoms are relaxed, and, on request, the polar hydrogens are
 put back.
 
+**The relaxation** (300 Adam steps, lr 0.02, heavy atoms only) keeps every heavy-atom distance up to three bonds apart, or
+within a residue, near its value in the sampled conformer (restraint weight 100 up to two bonds, 30 beyond), and pushes
+every heavy pair three or more bonds apart, in the same residue or not, out of overlap: a pair closer than the sum of its two
+van der Waals radii minus 0.45 A costs `100 * (floor - d)^2`. The radii are `quality::vdw_radius` and the margin is
+`quality::TARGET` (the validity check's repair target, its hard limit 0.6 A minus 0.15), so the relaxation aims every pair
+the validity check looks at at an overlap the check accepts. (The first version pushed pairs four or more bonds apart in
+different residues beyond 2.8 A; with that, 32% of the relaxed conformers of large glycans still failed the check.)
+
 ## Modules
 
 | file | role | Python reference |
@@ -26,7 +34,7 @@ put back.
 | `tree/place.rs` | placement loop: content stream, query stream, slot head, with a cache of the placed sugars' keys and values | `tree.sample`, `TreeNet.decode`, `slot_params` |
 | `tree/draw.rs` | mixture draws, one random stream per conformer | `mixture_sample` |
 | `tree/geom.rs` | bridge angles, `slot_values`, `rebuild`, pair features | `tree.slot_values`, `rebuild`, `geo_features`, `geometry.set_angles` |
-| `tree/relax.rs` | Adam relaxation, analytic gradient, neighbour list | `tree_deploy.polish` |
+| `tree/relax.rs` | Adam relaxation, analytic gradient, neighbour list with per-pair floors | `tree_deploy.polish`, `scripts/tree_polish.py --vdw-margin` |
 | `tree/hydrogens.rs` | polar hydrogens | `tree_deploy.place_hydrogens` |
 | `tree/nn.rs` | matrix product (NEON / simd128 / portable), layer norm, softmax, attention | |
 
@@ -67,7 +75,7 @@ let x = ens.conformer(0);                                         // atoms ens.a
 | file | content |
 |---|---|
 | `glycoflow.safetensors` | float32 (F16 and BF16 are also read), PyTorch parameter names, only the parameters the mixture head uses; the encoder blocks' `ada.weight` is dropped (their time embedding is zero, so `ada` is its bias) |
-| `glycoflow.json` | `kind: "tree"`, `config` (the checkpoint's `TreeConfig`), `vocab`, `elements`, `constants` (bridge-angle mean and scale, pucker scale, radial-basis settings, clamps), `polish` (steps 300, lr 0.02, w_rep 30, floor 2.8 A, restraint weights 100 / 30), `library` (file name and SHA-256), `source` |
+| `glycoflow.json` | `kind: "tree"`, `config` (the checkpoint's `TreeConfig`), `vocab`, `elements`, `constants` (bridge-angle mean and scale, pucker scale, radial-basis settings, clamps), `polish` (steps 300, lr 0.02, w_rep 100, `vdw_margin` 0.45 and the `radii` it was exported with, restraint weights 100 / 30, bond counts 2 / 3 / 3 for near, restrained and repelled pairs; the loader refuses radii that differ from `quality::vdw_radius` and a directory with the earlier `floor` setting), `library` (file name and SHA-256), `source` |
 | `residue_library.json` | the residue library the model was trained with: the template of a sequence comes from it, so model and library are a matched pair (as for v8) |
 
 ```bash
@@ -97,11 +105,33 @@ cargo test --release -p glycoflow-core --lib tree     # kernels, von Mises sampl
 | `geometry_matches_python` | pair features, `slot_values`, `rebuild` (against Python float32, and both against a float64 rebuild) |
 | `teacher_forced_matches_python` | mixture parameters of a teacher-forced pass, breadth-first and a random placement order |
 | `replay_matches_python` | a full sampled conformer replayed with the recorded draws: parameters at every (sugar, slot) and the final coordinates |
-| `relaxation_matches_python` | pair lists, 5 relaxation steps, 300-step energies and clashes |
+| `relaxation_matches_python` | restrained and repelled pair lists and floors, 5 relaxation steps, 300-step energies and clashes; the exported margin is `quality::TARGET` |
+| `relaxation_leaves_no_more_rejected_conformers_than_python` | the crate's own validity check (`quality::Checker`) rejects no more of 128 relaxed conformers than Python's check does on the Python relaxation of the same inputs, heavy atoms only and with the hydrogens re-placed |
 | `hydrogens_match_python` | hydrogen frames and re-placed coordinates |
 | `hydrogen_bonds_keep_their_length` | every X-H bond within 0.01 A of the template's in sampled ensembles |
 | `ensemble_statistics_match_python` | a 256-conformer Rust ensemble against 256-conformer Python ensembles: per-torsion circular W1, angle and pucker W1, linkage-state populations, with the noise floor from Rust-Rust pairs |
 | `a_slice_of_a_run_is_that_slice_of_the_run` | slices and batch sizes give bit-identical conformers |
+
+## Validity of the relaxed conformers
+
+Share of 128 sampled conformers (development checkpoint) that the validity check rejects (a bond more than 0.2 A off, or a
+heavy-atom van der Waals overlap above 0.6 A between atoms three or more bonds apart), before the relaxation and after it,
+Python's check on Python's relaxation against the crate's `quality::Checker` on the Rust relaxation of the same inputs.
+The hydrogens are not in the check, so re-placing them changes nothing (checked).
+
+| glycan | heavy atoms | unrelaxed | relaxed, Python | relaxed, Rust | with hydrogens re-placed, Python / Rust |
+|---|---|---|---|---|---|
+| lacnac | 26 | 0.039 | 0.000 | 0.000 | 0.000 / 0.000 |
+| core_man3 | 62 | 0.070 | 0.000 | 0.000 | 0.000 / 0.000 |
+| sialyl_biantennary (12 sugars) | 162 | 0.836 | 0.062 | 0.062 | 0.062 / 0.062 |
+| araf4 | 37 | 0.078 | 0.000 | 0.000 | 0.000 / 0.000 |
+| sulfated | 31 | 0.312 | 0.000 | 0.000 | 0.000 / 0.000 |
+| sulfated_3s | 30 | 0.156 | 0.000 | 0.000 | 0.000 / 0.000 |
+| gag_cs | 61 | 0.242 | 0.000 | 0.000 | 0.000 / 0.000 |
+| gag_hep | 71 | 0.789 | 0.086 | 0.086 | 0.086 / 0.086 |
+| gal16 | 26 | 0.008 | 0.000 | 0.000 | 0.000 / 0.000 |
+| man8 (10 sugars) | 117 | 0.422 | 0.000 | 0.000 | 0.000 / 0.000 |
+| all ten | | | 0.0148 | 0.0148 | |
 
 ## Speed and memory
 
@@ -111,11 +141,11 @@ conformer (`examples/tree_sample.rs --bench`):
 
 | glycan | network | relaxation (300 steps) | hydrogens |
 |---|---|---|---|
-| 5 sugars, 62 heavy atoms | 4.6 | 0.33 | 0.001 |
-| 10 sugars, 117 heavy atoms | 9.3 | 0.62 | 0.001 |
-| 12 sugars, 162 heavy atoms | 11.8 | 1.0 | 0.002 |
+| 5 sugars, 62 heavy atoms | 4.4 | 0.36 | 0.001 |
+| 10 sugars, 117 heavy atoms | 9.1 | 0.68 | 0.001 |
+| 12 sugars, 162 heavy atoms | 11.5 | 1.09 | 0.001 |
 
-With 8 threads (`RAYON_NUM_THREADS=8`, cores 5-9 and 15-17) 64 conformers of the 10-sugar glycan, relaxed, take 0.20 s and
+With 8 threads (`RAYON_NUM_THREADS=8`, cores 5-9 and 15-17) 64 conformers of the 10-sugar glycan, relaxed, take 0.19 to 0.20 s and
 256 take 0.41 s. The batch matters because the weights (128 MB) come from main memory once per batch: for the
 10-sugar glycan the network costs 16.8 ms per conformer in a run of 16, 11.3 ms in a run of 32, 10.3 ms of 64 and
 9.2 ms of 128 (the largest batch). Memory: 129 MB with the model loaded; sampling 128 conformers of the 12-sugar glycan peaks at 195 MB;
@@ -123,10 +153,15 @@ loading peaks at about 250 MB (the weights file and the packed copy exist togeth
 one tensor at a time, so no third copy is made).
 
 wasm32 + simd128 (`--no-default-features`, `RUSTFLAGS="-C target-feature=+simd128 --cfg getrandom_backend=\"wasm_js\""`):
-builds, and the sampler was run in node 22 (V8, one thread, pinned to the same core), 64 conformers, relaxed: 11.2 ms
-(5 sugars), 22.1 ms (10 sugars), 27.9 ms (12 sugars) per conformer; the wasm heap is 248 MB after loading (it does not
-shrink). On the 5-sugar glycan the 16 conformers of one seed equal the native ones to within 2.2e-3 A (the wasm product has no fused
+builds, and the sampler was run in node 22 (V8, one thread, pinned to the same core), 256 conformers: 8.6 / 17.5 / 22.7 ms
+per conformer without the relaxation and 9.2 / 18.6 / 24.3 ms with it (5 / 10 / 12 sugars), so the relaxation costs about
+0.57 / 1.1 / 1.6 ms per conformer there. The wasm heap is 248 MB after loading (it does not shrink). On the 5-sugar
+glycan the 16 conformers of one seed equal the native ones to within 3.6e-3 A (the wasm product has no fused
 multiply-add, and the relaxation amplifies rounding).
+
+No path the bindings can reach uses `std::time`, threads or the filesystem: the only `Instant` calls of the crate are in
+`#[cfg(test)]` benchmark modules and in `examples/tree_sample.rs`, and the wasm binary of the sampler contains no time import
+or "time not implemented" panic string. Without the `parallel` feature nothing uses rayon.
 
 ## Differences from the Python reference
 
@@ -136,6 +171,7 @@ multiply-add, and the relaxation amplifies rounding).
   the same function up to float rounding.
 * `erf` in the GELU is the rational approximation of Eigen/XLA (error about 7e-7) on native targets; the wasm build keeps the
   bit-exact `vmath` GELU. The matrix product accumulates in a fixed order.
+* The relaxation is the definition above in both languages. In Python it is `tree_deploy.polish` (the function of `scripts/tree_polish.py`); the Rust neighbour list is exact, because it is rebuilt before any atom has moved by half its skin (1.5 A).
 * Rebuilt coordinates differ from Python float32 by up to 3e-4 A on a 12-sugar glycan; both are within 1.5e-4 A of a float64
   rebuild (float32 noise accumulated along the tree).
 * The random numbers are the crate's `SplitMix64` (the Python run uses torch's generator), so a seed does not give the same
