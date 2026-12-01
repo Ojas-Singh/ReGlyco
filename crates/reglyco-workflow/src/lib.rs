@@ -1519,6 +1519,7 @@ fn search_sites(
                 .find(|residue| residue.id == assignment.site.residue_id())
                 .map(|residue| residue.name)
                 .unwrap_or_else(|| assignment.residue_name.clone());
+            reglyco_build::set_root_chair(&mut ensemble.conformers, &residue_name)?;
             let prior = linkage_priors_for_glycan(&residue_name, terminal_sugar.as_deref());
             for conformer in &mut ensemble.conformers {
                 // GlycoShape metadata may carry a conformer-specific
