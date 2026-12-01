@@ -6,7 +6,7 @@
 //!
 //! `DIR` is a model directory written by `scripts/export_tree_rust.py` (glycoflow.safetensors, glycoflow.json,
 //! residue_library.json). `--bench` prints the time per conformer of the network, the relaxation and the hydrogens
-//! (run with RAYON_NUM_THREADS=1 for single-thread numbers) and the peak memory of the process.
+//! (run with RAYON_NUM_THREADS=1 for single-thread numbers) and the memory of the process.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -26,15 +26,11 @@ fn flag(args: &[String], key: &str) -> bool {
     args.iter().any(|a| a == key)
 }
 
-/// Peak resident memory of this process in MB (Linux).
-fn peak_mb() -> f64 {
+/// A figure of /proc/self/status in MB (Linux): "VmHWM:" is the peak resident memory, "VmRSS:" the resident memory now.
+fn status_mb(key: &str) -> f64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmHWM:"))
-                .map(str::to_string)
-        })
+        .and_then(|s| s.lines().find(|l| l.starts_with(key)).map(str::to_string))
         .and_then(|l| {
             l.split_whitespace()
                 .nth(1)
@@ -149,6 +145,9 @@ fn bench(
         hydrogens: false,
         ..Default::default()
     };
+    // restart the peak-memory counter (Linux): what follows is the memory of sampling on top of the loaded model
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    let rss_model = status_mb("VmRSS:");
     // warm-up: a small run
     model.sample_prepared(&g, n.min(8), seed, &net)?;
     let t = Instant::now();
@@ -177,11 +176,12 @@ fn bench(
     }
     let t_h = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!(
-        "{sugars} sugars, {} atoms ({} heavy): per conformer, one thread: network {t_net:.2} ms, relaxation {t_rel:.2} ms, hydrogens {t_h:.3} ms; \
-         peak memory {:.0} MB (includes the model, {} conformers held)",
+        "{sugars} sugars, {} atoms ({} heavy): per conformer: network {t_net:.2} ms, relaxation {t_rel:.2} ms, hydrogens {t_h:.3} ms; \
+         memory: {:.0} MB with the model loaded, peak {:.0} MB while sampling {} conformers (loading itself peaks at about twice the model: the weights file and the packed copy)",
         g.tables.n_atoms,
         g.heavy.len(),
-        peak_mb(),
+        rss_model,
+        status_mb("VmHWM:"),
         base.count
     );
     Ok(())

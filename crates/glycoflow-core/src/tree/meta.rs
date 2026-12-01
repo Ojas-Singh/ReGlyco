@@ -242,3 +242,50 @@ impl TreeMeta {
         Ok(m)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ModelMeta;
+
+    const VOCAB: &str = r#""vocab": {"atom_names": ["<pad>", "<unk>", "C1"], "residues": ["<pad>", "<unk>"], "link_codes": ["<pad>", "<unk>"]}"#;
+
+    fn v8() -> String {
+        format!(
+            r#"{{"config": {{"n_elements": 8, "n_atom_names": 3, "n_residues": 2, "n_link_codes": 2, "dim": 8, "depth": 1, "heads": 2,
+               "pair_dim": 4, "rbf_bins": 4, "rbf_max": 20.0, "ff_mult": 2, "torsion_freqs": 2}}, {VOCAB}, "elements": ["<pad>", "<unk>", "C"]}}"#
+        )
+    }
+
+    fn v9() -> String {
+        format!(
+            r#"{{"kind": "tree", "config": {{"n_elements": 8, "n_atom_names": 3, "n_residues": 2, "n_link_codes": 2, "dim": 8,
+               "pair_dim": 4, "heads": 2, "ff_mult": 2, "enc_depth": 1, "dec_depth": 1, "slot_dim": 8, "slot_depth": 1,
+               "mixtures": 2, "head": "mixture"}}, {VOCAB}, "elements": ["<pad>", "<unk>", "C"]}}"#
+        )
+    }
+
+    #[test]
+    fn the_kind_field_tells_the_generations_apart() {
+        assert_eq!(ModelKind::of_json(&v8()).unwrap(), ModelKind::Flow); // no kind: v8
+        assert_eq!(ModelKind::of_json(&v9()).unwrap(), ModelKind::Tree);
+        assert!(ModelKind::of_json(r#"{"kind": "other"}"#).is_err());
+        // each loader refuses the other's file with a message that names the right one
+        assert!(ModelMeta::from_json_str(&v8()).is_ok());
+        let e = ModelMeta::from_json_str(&v9()).unwrap_err().to_string();
+        assert!(e.contains("TreeModel"), "{e}");
+        assert!(TreeMeta::from_json_str(&v9()).is_ok());
+        let e = TreeMeta::from_json_str(&v8()).unwrap_err().to_string();
+        assert!(e.contains("not a v9"), "{e}");
+        // constants and settings default to the reference's values
+        let m = TreeMeta::from_json_str(&v9()).unwrap();
+        assert_eq!(
+            (
+                m.constants.angle_mean,
+                m.constants.pucker_scale,
+                m.polish.steps
+            ),
+            (2.03, 0.35, 300)
+        );
+    }
+}

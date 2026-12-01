@@ -25,13 +25,15 @@ use safetensors::{Dtype, SafeTensors};
 
 const IGNORE: &str =
     "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)";
-const CASES: [&str; 8] = [
+const CASES: [&str; 10] = [
     "lacnac",
     "core_man3",
     "sialyl_biantennary",
     "araf4",
     "sulfated",
     "sulfated_3s",
+    "gag_cs",
+    "gag_hep",
     "gal16",
     "man8",
 ];

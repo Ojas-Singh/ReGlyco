@@ -55,7 +55,7 @@ let x = ens.conformer(0);                                         // atoms ens.a
   threads, gives bit-identical conformers.
 * `TreeModel::prepare` / `sample_prepared` keep the tables and the encoder's output for repeated calls (slices of a run).
 * With the `parallel` feature the batches go to rayon threads; `default-features = false` (the browser build) runs on the
-  calling thread. Batches are 16 to 64 conformers (fewer for a glycan whose cache would exceed about 96 MB).
+  calling thread. Batches are 16 to 128 conformers (fewer for a glycan whose cache would exceed about 64 MB).
 * `examples/tree_sample.rs`: `cargo run --release --example tree_sample -- --model DIR --sequence GLYCAM --n 64 --seed 0
   [--hydrogens] [--no-polish] --out out.pdb`; `--bench` prints the milliseconds per conformer of the network, the
   relaxation and the hydrogens, and the peak memory.
@@ -102,6 +102,30 @@ cargo test --release -p glycoflow-core --lib tree     # kernels, von Mises sampl
 | `hydrogen_bonds_keep_their_length` | every X-H bond within 0.01 A of the template's in sampled ensembles |
 | `ensemble_statistics_match_python` | a 256-conformer Rust ensemble against 256-conformer Python ensembles: per-torsion circular W1, angle and pucker W1, linkage-state populations, with the noise floor from Rust-Rust pairs |
 | `a_slice_of_a_run_is_that_slice_of_the_run` | slices and batch sizes give bit-identical conformers |
+
+## Speed and memory
+
+Measured on the DGX Spark (one Cortex-X925 core, `taskset -c 19`, `RAYON_NUM_THREADS=1`) with the development checkpoint,
+128 conformers, release build, while a training job was running on the GPU and the CPU cores around it. Milliseconds per
+conformer (`examples/tree_sample.rs --bench`):
+
+| glycan | network | relaxation (300 steps) | hydrogens |
+|---|---|---|---|
+| 5 sugars, 62 heavy atoms | 4.6 | 0.33 | 0.001 |
+| 10 sugars, 117 heavy atoms | 9.3 | 0.62 | 0.001 |
+| 12 sugars, 162 heavy atoms | 11.8 | 1.0 | 0.002 |
+
+With 8 threads (`RAYON_NUM_THREADS=8`) 256 conformers of the 10-sugar glycan, relaxed, take 0.39 s. A batch of 16
+conformers instead of 128 costs about 1.6 times more per conformer, because the weights (128 MB) come from main memory
+once per batch. Memory: 129 MB with the model loaded; sampling 128 conformers of the 12-sugar glycan peaks at 195 MB;
+loading peaks at about 250 MB (the weights file and the packed copy exist together; the safetensors bytes are converted
+one tensor at a time, so no third copy is made).
+
+wasm32 + simd128 (`--no-default-features`, `RUSTFLAGS="-C target-feature=+simd128 --cfg getrandom_backend=\"wasm_js\""`):
+builds, and the sampler was run in node 22 (V8, one thread, pinned to the same core), 64 conformers, relaxed: 11.2 ms
+(5 sugars), 22.1 ms (10 sugars), 27.9 ms (12 sugars) per conformer; the wasm heap is 248 MB after loading (it does not
+shrink). The conformers equal the native ones to 2e-3 A (the wasm product has no fused multiply-add, and the relaxation
+amplifies rounding).
 
 ## Differences from the Python reference
 

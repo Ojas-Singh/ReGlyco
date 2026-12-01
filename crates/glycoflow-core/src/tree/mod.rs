@@ -45,11 +45,11 @@ use place::{place, Driver, Geometry};
 
 /// Conformers evaluated together (one batch through every matrix product) are at most this many, and at least `MIN_CHUNK`
 /// unless the run is smaller. A batch amortises the weights, which come from main memory once per batch (the network is
-/// 128 MB): 16 conformers at a time cost about 1.5 times what 64 do. The result does not depend on the partition.
-const MAX_CHUNK: usize = 64;
+/// 128 MB): 16 conformers at a time cost about 1.6 times what 128 do. The result does not depend on the partition.
+const MAX_CHUNK: usize = 128;
 const MIN_CHUNK: usize = 16;
 /// Memory the keys and values of the placed sugars may take per batch (bytes).
-const CACHE_BUDGET: usize = 96 << 20;
+const CACHE_BUDGET: usize = 64 << 20;
 
 /// What to return and which slice of the ensemble.
 #[derive(Clone, Debug)]
