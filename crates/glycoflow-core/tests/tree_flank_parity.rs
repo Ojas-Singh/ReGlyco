@@ -607,3 +607,26 @@ fn levels_match_python_on_a_thousand_glycans() {
     println!("{checked} glycans, {links} linkages equal to Python's ({skipped} skipped); by level {levels:?}");
     assert!(checked > 1000);
 }
+
+/// The table costs one pass over the glycan's atoms per linkage when a glycan is prepared, once per glycan and not per conformer.
+#[test]
+#[ignore = "needs GLYCOFLOW_TREE_DIR and GLYCOFLOW_FLANK_FIXTURES (scripts/export_flank_fixtures.py)"]
+fn the_table_costs_little_to_prepare() {
+    let m = model(Some("flank_table.json"));
+    for name in ["lacnac", "bisect_fuc", "sialyl_biantennary"] {
+        let b = built(&Fixture::load(name));
+        let time = |flank: bool| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                m.prepare_with(&b, flank).unwrap();
+            }
+            t.elapsed().as_secs_f64() * 1e3 / 5.0
+        };
+        let (plain, with) = (time(false), time(true));
+        println!(
+            "{name:20} prepare {plain:.1} ms plain, {with:.1} ms with the table (+{:.2} ms)",
+            with - plain
+        );
+        assert!(with - plain < 50.0);
+    }
+}

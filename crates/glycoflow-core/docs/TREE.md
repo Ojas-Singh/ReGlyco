@@ -166,6 +166,22 @@ GLYCOFLOW_TREE_DIR=/path/to/model GLYCOFLOW_FLANK_FIXTURES=/path/to/model/flank_
 | `replay_on_the_flanked_template_matches_python` | recorded draws replayed on the flanked template: mixture parameters (1e-4) and unrelaxed coordinates (1e-3 A) equal Python's |
 | `the_table_changes_the_angles_and_keeps_the_slots` | every slot value and bond length of the plain template is kept |
 | `a_glycan_without_a_usable_context_keeps_its_template`, `sampling_with_the_table_is_deterministic_and_slice_independent` | no context -> unchanged; a slice of a run is that slice with the table too |
+| `the_table_costs_little_to_prepare` | 0.3 ms per glycan on the 11- and 12-sugar glycans (the network's encoder is 12-15 ms), nothing per conformer |
+
+**Ensembles with the table, Rust against Python** (256 relaxed conformers each, three glycans of the benchmark's 32 new ones: a
+tetrasaccharide with back-off levels d, b, c; a heparin pentasaccharide; a 12-sugar high-mannose glycan; the Python is the
+`tree_generate.py --seq-template --flank` sampler, `scripts/flank_ensemble_python.py`; the Rust is `examples/tree_sample.rs`;
+`scripts/flank_ensemble_compare.py`). Circular Wasserstein-1 distance of the glycosidic torsions, mean over torsions (degrees),
+radius of gyration and ensemble-mean bonded angles (all 83 / 115 / 223 heavy-atom angles of the three glycans):
+
+| | torsion W1, Rust vs Python | Python vs Python (noise) | table effect on torsion W1 | Rg (A): Rust / Python / Python without table | bonded-angle means, Rust vs Python (rms / max deg) | Python vs Python | table effect (rms / max deg) |
+|---|---|---|---|---|---|---|---|
+| tetrasaccharide | 2.1 / 2.9 | 2.8 | 2.7 | 6.80 / 6.81 / 6.79 | 0.14 / 0.45 | 0.13 / 0.43 | 0.91 / 4.19 |
+| pentasaccharide (heparin) | 2.9 / 2.2 | 2.7 | 2.3 | 7.53 / 7.49 / 7.44 | 0.11 / 0.42 | 0.12 / 0.41 | 1.00 / 5.98 |
+| 12 sugars | 3.0 / 2.8 | 3.0 | 3.0 | 8.70 / 8.71 / 8.84 | 0.16 / 0.58 | 0.16 / 0.65 | 1.08 / 5.58 |
+
+(Rust against two independent Python ensembles; at 256 conformers the marginals of single torsions are not resolved by the
+table, the angles it sets and the size of the larger glycan are.)
 
 ## Validity of the relaxed conformers
 
