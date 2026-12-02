@@ -154,6 +154,9 @@ python crates/glycoflow-core/scripts/export_flank_table.py --table flank_table_t
 PYTHONPATH=<GlycoFlow worktree> CUDA_VISIBLE_DEVICES="" python crates/glycoflow-core/scripts/export_flank_fixtures.py \
     --checkpoint models/v9_release/ema_step0150000.pt --library /path/to/model/residue_library.json \
     --table flank_table_train.pkl --out /path/to/model/flank_fixtures
+python crates/glycoflow-core/scripts/export_flank_scan.py --library /path/to/model/residue_library.json \
+    --table flank_table_train.pkl --index data/md_allatom_v7/index.json --keys keys_new32.txt \
+    --out /path/to/model/flank_fixtures/scan_levels.json   # the levels of 6,053 linkages, for the long test below
 GLYCOFLOW_TREE_DIR=/path/to/model GLYCOFLOW_FLANK_FIXTURES=/path/to/model/flank_fixtures \
   cargo test --release -p glycoflow-core --test tree_flank_parity -- --ignored --nocapture
 ```
