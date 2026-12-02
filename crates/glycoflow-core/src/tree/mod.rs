@@ -21,6 +21,7 @@
 #![allow(clippy::needless_range_loop, clippy::excessive_precision)]
 
 pub mod draw;
+pub mod flank;
 pub mod geom;
 pub mod hydrogens;
 pub mod meta;
@@ -35,6 +36,7 @@ use crate::error::{Error, Result};
 use crate::geometry::P3;
 use crate::topology::Glycan;
 
+pub use flank::{FlankInfo, FlankPlan, FlankTable, LinkReport, FLANK_TABLE_FILE};
 pub use meta::{TreeConfig, TreeConstants, TreeMeta};
 pub use net::Encoded;
 pub use place::Record;
@@ -108,8 +110,10 @@ pub struct TreeGlycan {
     pub glycan: Glycan,
     pub tables: TreeTables,
     pub tokens: Vec<[u32; 5]>,
-    /// the rigid template (centred, f32)
+    /// the rigid template (centred, f32); with a flanking-angle table, the template after the table
     pub template: Vec<P3>,
+    /// what the flanking-angle table did to this glycan: `None` for a model without a table (or a glycan prepared without it)
+    pub flank: Option<FlankApplied>,
     pub enc: Encoded,
     /// `query_in(s)` of every sugar [R, dim]
     pub(crate) q0: Vec<f32>,
@@ -121,10 +125,27 @@ pub struct TreeGlycan {
     pub h_frames: Vec<hydrogens::HFrame>,
 }
 
-/// A v9 model: weights and `glycoflow.json`.
+/// The flanking-angle table applied to one glycan's template.
+#[derive(Clone, Debug)]
+pub struct FlankApplied {
+    /// one row per glycosidic linkage: the level of the table that gave its angles, and its context
+    pub links: Vec<LinkReport>,
+    /// the template before the table (centred, f32)
+    pub plain_template: Vec<P3>,
+}
+
+impl FlankApplied {
+    /// Linkages whose angles the table set (the others kept the template's).
+    pub fn n_set(&self) -> usize {
+        self.links.iter().filter(|l| l.level.is_some()).count()
+    }
+}
+
+/// A v9 model: weights and `glycoflow.json`, and optionally the flanking-angle table of the template.
 pub struct TreeModel {
     net: TreeNet,
     meta: TreeMeta,
+    flank: Option<FlankTable>,
 }
 
 impl TreeModel {
@@ -132,7 +153,44 @@ impl TreeModel {
     pub fn load(weights: &[u8], meta_json: &str) -> Result<Self> {
         let meta = TreeMeta::from_json_str(meta_json)?;
         let net = TreeNet::load(weights, &meta.config, &meta.constants)?;
-        Ok(Self { net, meta })
+        Ok(Self {
+            net,
+            meta,
+            flank: None,
+        })
+    }
+
+    /// [`TreeModel::load`] with the text of the model directory's `flank_table.json` (`None`: no table, the plain template,
+    /// as before). The table is applied to every glycan's template in [`TreeModel::prepare`].
+    pub fn load_with_flank(
+        weights: &[u8],
+        meta_json: &str,
+        flank_json: Option<&str>,
+    ) -> Result<Self> {
+        let mut m = Self::load(weights, meta_json)?;
+        if let Some(text) = flank_json {
+            m.flank = Some(FlankTable::from_json_str(text)?);
+        }
+        Ok(m)
+    }
+
+    /// Use `table` (or none) for the templates of the glycans prepared from now on.
+    pub fn set_flank_table(&mut self, table: Option<FlankTable>) {
+        self.flank = table;
+    }
+
+    /// The flanking-angle table of the template, if the model has one.
+    pub fn flank_table(&self) -> Option<&FlankTable> {
+        self.flank.as_ref()
+    }
+
+    /// What the model is, for an engine's info call: its size and whether the flanking-angle table is in use.
+    pub fn info(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "tree",
+            "parameters": self.n_parameters(),
+            "flank_table": self.flank.as_ref().map(|t| t.info()),
+        })
     }
 
     pub fn meta(&self) -> &TreeMeta {
@@ -144,13 +202,37 @@ impl TreeModel {
         self.net.n_parameters()
     }
 
-    /// Tables, template and the topology encoder's output of a built glycan.
+    /// Tables, template and the topology encoder's output of a built glycan. The template has the flanking angles of the
+    /// model's table, if it has one.
     pub fn prepare(&self, built: &BuiltGlycan) -> Result<TreeGlycan> {
+        self.prepare_with(built, self.flank.is_some())
+    }
+
+    /// [`TreeModel::prepare`], choosing whether the flanking-angle table is applied (`false`: the plain template, whatever
+    /// the model holds; `true` needs a table).
+    pub fn prepare_with(&self, built: &BuiltGlycan, use_flank: bool) -> Result<TreeGlycan> {
         let glycan = Glycan::from_builds(std::slice::from_ref(built))?;
         let vocab = &self.meta.vocab;
         let tables = TreeTables::new(&glycan, vocab)?;
         let tokens = glycan.tokens(vocab);
-        let template = glycan.templates[0].clone();
+        let mut template = glycan.templates[0].clone();
+        let flank = match (&self.flank, use_flank) {
+            (Some(table), true) => {
+                let plan = FlankPlan::new(&glycan, &tables, table)?;
+                let plain_template = template.clone();
+                template = plan.apply_f32(&tables, &plain_template);
+                Some(FlankApplied {
+                    links: plan.report().to_vec(),
+                    plain_template,
+                })
+            }
+            (None, true) => {
+                return Err(Error::Invalid(
+                    "this model has no flanking-angle table (load it with load_with_flank)".into(),
+                ))
+            }
+            _ => None,
+        };
         let t = &tables;
         let enc = self.net.encode(
             &tokens,
@@ -187,6 +269,7 @@ impl TreeModel {
             tables,
             tokens,
             template,
+            flank,
             enc,
             q0,
             template_vals,

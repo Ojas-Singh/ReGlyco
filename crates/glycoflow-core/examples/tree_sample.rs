@@ -1,18 +1,19 @@
 //! Sample conformers of a glycan with a v9 (tree) model and write them as a multi-model PDB.
 //!
 //!     cargo run --release --example tree_sample -- --model DIR --sequence DGalpb1-4DGlcpNAcb1-OH --n 64 --seed 0 \
-//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] [--raw coords.f32] --out out.pdb
+//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb
 //!     cargo run --release --example tree_sample -- --model DIR --sequence ... --n 64 --bench
 //!
 //! `DIR` is a model directory written by `scripts/export_tree_rust.py` (glycoflow.safetensors, glycoflow.json,
-//! residue_library.json). `--bench` prints the time per conformer of the network, the relaxation and the hydrogens
+//! residue_library.json, and flank_table.json if the model has the flanking-angle table of the template: it is used when
+//! the file is there, unless `--no-flank` says otherwise). `--bench` prints the time per conformer of the network, the relaxation and the hydrogens
 //! (run with RAYON_NUM_THREADS=1 for single-thread numbers) and the memory of the process.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use glycoflow_core::pdb::{align_ensemble, core_atoms, write_pdb, PdbAtoms};
-use glycoflow_core::tree::{hydrogens::place_hydrogens, TreeModel, TreeOptions};
+use glycoflow_core::tree::{hydrogens::place_hydrogens, TreeModel, TreeOptions, FLANK_TABLE_FILE};
 use glycoflow_core::ResidueLibrary;
 
 fn arg(args: &[String], key: &str) -> Option<String> {
@@ -56,12 +57,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weights = std::fs::read(dir.join("glycoflow.safetensors"))?;
     let meta = std::fs::read_to_string(dir.join("glycoflow.json"))?;
     let lib = ResidueLibrary::from_json_slice(&std::fs::read(dir.join("residue_library.json"))?)?;
-    let model = TreeModel::load(&weights, &meta)?;
+    let flank = if flag(&args, "--no-flank") {
+        None
+    } else {
+        std::fs::read_to_string(dir.join(FLANK_TABLE_FILE)).ok()
+    };
+    let model = TreeModel::load_with_flank(&weights, &meta, flank.as_deref())?;
     drop(weights);
     eprintln!(
-        "model loaded in {:.2} s ({} parameters)",
+        "model loaded in {:.2} s ({} parameters, flanking-angle table {})",
         t0.elapsed().as_secs_f64(),
-        model.n_parameters()
+        model.n_parameters(),
+        match model.flank_table() {
+            Some(t) => format!("in use: {} contexts", t.counts.iter().sum::<usize>()),
+            None => "not used".to_string(),
+        }
     );
     let built = lib.build(&seq, None)?;
     if flag(&args, "--bench") {

@@ -30,6 +30,7 @@ different residues beyond 2.8 A; with that, 32% of the relaxed conformers of lar
 |---|---|---|
 | `tree/meta.rs` | `glycoflow.json` (`TreeMeta`, config, constants, relaxation settings) | `TreeConfig`, module constants |
 | `tree/tables.rs` | sugar tree, slot tables | `tree_tables` |
+| `tree/flank.rs` | flanking-angle table of the rigid template (`flank_table.json`) | `flank.py` |
 | `tree/net.rs` | weights (safetensors by parameter name), topology encoder | `TreeNet.encode`, `cart.TrunkBlock` |
 | `tree/place.rs` | placement loop: content stream, query stream, slot head, with a cache of the placed sugars' keys and values | `tree.sample`, `TreeNet.decode`, `slot_params` |
 | `tree/draw.rs` | mixture draws, one random stream per conformer | `mixture_sample` |
@@ -68,6 +69,39 @@ let x = ens.conformer(0);                                         // atoms ens.a
   [--hydrogens] [--no-polish] --out out.pdb`; `--bench` prints the milliseconds per conformer of the network, the
   relaxation and the hydrogens, and the peak memory.
 
+## The flanking-angle table of the template
+
+The slots carry puckers, bridge angles and torsions; everything else comes from the rigid template, and a template is one
+snapshot: the bond angles that flank each glycosidic bridge are about 3 degrees (one thermal standard deviation) off the MD
+mean, and accumulated along the tree they are the largest part of what separates a rebuilt conformer from MD. With the table
+(`flank_table.json`, built from the 859 training glycans: 5,063 linkages, 2,684 contexts) those angles of the template are
+set, before sampling, to the mean of the linkage's context, and every slot value of the template is given back. The model
+with the table is "v9 release + flanking-angle table", the Python `tree_generate.py --seq-template --flank`.
+
+* The angles of a bridge (4 plus the chain atoms): x1, x2 at the anomeric carbon C1' (between the glycosidic O and its two
+  ring neighbours, in atom-name order), one angle at each chain atom from the glycosidic O down to the acceptor's ring (a
+  6-position, Neu5Ac 8- and 9-position), y1, y2 at the acceptor's first ring atom (the same as x). Each is set by a rigid
+  rotation of one side of a bond about the atom that holds the angle; the chirality side of every centre is the input's. All
+  two-angle operations of all linkages (x then y, in sugar order) come first, then the chain angles, then the input's bridge
+  angles and all its heavy torsions are restored (`FlankPlan::apply`, float64, as the Python).
+* The context of a linkage, finest first, until a level holds it: **d** donor (monosaccharide and anomer), its anomeric C, the
+  acceptor's position and sugar, the acceptor's other substituents and the donor's substituents, and the acceptor's own link;
+  **c** without the acceptor's link; **b** without the donor's substituents; **a** donor, anomeric C, position, acceptor;
+  **e** donor, anomeric C, position and whether the linkage has an omega torsion; **f** anomeric C, position and omega. The
+  number of chain atoms is part of every context. A linkage that no level holds keeps the template's angles; a glycan with no
+  linkage is unchanged.
+* The file (`scripts/export_flank_table.py` writes it from the pickle, deterministically): `kind`, `version` (1), `source`
+  (pickle name and SHA-256, training set), `counts` per level, `code_table` (residue code -> monosaccharide, anomer) and per
+  level the rows `[context text, chain atoms, training glycans, linkages, mean angles in degrees]`. The context text is the
+  nested tuple of the Python key written as `(a,b)`, sets as `{a,b}` (members sorted as text), booleans as `T`/`F`;
+  `flank::linkage_keys` writes the same text from a glycan.
+* Use: `TreeModel::load_with_flank(weights, glycoflow.json, Some(flank_table.json text))`; `TreeModel::load` has no table and
+  samples from the plain template as before, and `prepare_with(built, false)` does the same on a model that has one.
+  `TreeGlycan::flank` says which level gave each linkage's angles; `TreeModel::info()` reports whether the table is in use
+  (`"flank_table": null` or its version, training glycans, linkages and contexts per level). `examples/tree_sample.rs` reads
+  `flank_table.json` from the model directory unless `--no-flank` is given. The weights, `glycoflow.json` and the library are
+  the same files with or without the table.
+
 ## Model directory
 
 `scripts/export_tree_rust.py` (in the GlycoFlow worktree that holds the tree model) writes
@@ -77,6 +111,7 @@ let x = ens.conformer(0);                                         // atoms ens.a
 | `glycoflow.safetensors` | float32 (F16 and BF16 are also read), PyTorch parameter names, only the parameters the mixture head uses; the encoder blocks' `ada.weight` is dropped (their time embedding is zero, so `ada` is its bias) |
 | `glycoflow.json` | `kind: "tree"`, `config` (the checkpoint's `TreeConfig`), `vocab`, `elements`, `constants` (bridge-angle mean and scale, pucker scale, radial-basis settings, clamps), `polish` (steps 300, lr 0.02, w_rep 100, `vdw_margin` 0.45 and the `radii` it was exported with, restraint weights 100 / 30, bond counts 2 / 3 / 3 for near, restrained and repelled pairs; the loader refuses radii that differ from `quality::vdw_radius` and a directory with the earlier `floor` setting), `library` (file name and SHA-256), `source` |
 | `residue_library.json` | the residue library the model was trained with: the template of a sequence comes from it, so model and library are a matched pair (as for v8) |
+| `flank_table.json` | optional: the flanking-angle table of the template (above); without it the model samples from the plain template |
 
 ```bash
 cd /home/ojas/GlycoFlow-runs/v9final   # or any checkout with glycoflow/tree.py and glycoflow/tree_deploy.py
@@ -111,6 +146,26 @@ cargo test --release -p glycoflow-core --lib tree     # kernels, von Mises sampl
 | `hydrogen_bonds_keep_their_length` | every X-H bond within 0.01 A of the template's in sampled ensembles |
 | `ensemble_statistics_match_python` | a 256-conformer Rust ensemble against 256-conformer Python ensembles: per-torsion circular W1, angle and pucker W1, linkage-state populations, with the noise floor from Rust-Rust pairs |
 | `a_slice_of_a_run_is_that_slice_of_the_run` | slices and batch sizes give bit-identical conformers |
+
+```bash
+# the flanking-angle table (python with numpy; the pickle is glycoflow/resources/flank_table_train.pkl of the GlycoFlow worktree)
+python crates/glycoflow-core/scripts/export_flank_table.py --table flank_table_train.pkl --out /path/to/model/flank_table.json
+# its parity fixtures (23 glycans) and the test
+PYTHONPATH=<GlycoFlow worktree> CUDA_VISIBLE_DEVICES="" python crates/glycoflow-core/scripts/export_flank_fixtures.py \
+    --checkpoint models/v9_release/ema_step0150000.pt --library /path/to/model/residue_library.json \
+    --table flank_table_train.pkl --out /path/to/model/flank_fixtures
+GLYCOFLOW_TREE_DIR=/path/to/model GLYCOFLOW_FLANK_FIXTURES=/path/to/model/flank_fixtures \
+  cargo test --release -p glycoflow-core --test tree_flank_parity -- --ignored --nocapture
+```
+
+| test (`tests/tree_flank_parity.rs`) | what it checks |
+|---|---|
+| `the_table_is_the_pickles` | the file's contexts per level (1,199 / 808 / 373 / 208 / 84 / 12), training set, and that the model reports the table |
+| `template_after_the_table_matches_python` | on 23 glycans (high mannose, complex N-glycans with core fucose and a bisecting GlcNAc, O-glycans, GAGs, sialic acids with one to three chain atoms, furanoses, every level of the back-off and a linkage with no usable context): the plain build, the template after the table (f32, <= 1e-4 A) and the float64 operations (<= 1e-9 A) equal Python's; level, training glycans, chain atoms and the six context texts of every linkage are equal; the flanking angles equal the table's afterwards |
+| `levels_match_python_on_a_thousand_glycans` | level, chain atoms and training glycans of 6,045 linkages of 1,031 glycans (the 1,001 of the v7 data set and 32 new ones) equal Python's |
+| `replay_on_the_flanked_template_matches_python` | recorded draws replayed on the flanked template: mixture parameters (1e-4) and unrelaxed coordinates (1e-3 A) equal Python's |
+| `the_table_changes_the_angles_and_keeps_the_slots` | every slot value and bond length of the plain template is kept |
+| `a_glycan_without_a_usable_context_keeps_its_template`, `sampling_with_the_table_is_deterministic_and_slice_independent` | no context -> unchanged; a slice of a run is that slice with the table too |
 
 ## Validity of the relaxed conformers
 
