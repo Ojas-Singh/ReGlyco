@@ -1,4 +1,4 @@
-//! The v9 model: an autoregressive model of a glycan's internal coordinates along its tree.
+//! GlycoFlow-Tree: an autoregressive model of a glycan's internal coordinates along its tree.
 //!
 //! A conformer is one value per *slot*: for every sugar its ring pucker, the torsions and bridge angle of the linkage to
 //! its parent and its own side torsions ([`tables`]). Sugars are placed one at a time, parent before child; the
@@ -141,7 +141,7 @@ impl FlankApplied {
     }
 }
 
-/// A v9 model: weights and `glycoflow.json`, and optionally the flanking-angle table of the template.
+/// A GlycoFlow-Tree model: weights and `glycoflow.json`, and optionally the flanking-angle table of the template.
 pub struct TreeModel {
     net: TreeNet,
     meta: TreeMeta,

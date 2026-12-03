@@ -1,4 +1,4 @@
-//! `glycoflow.json` of a v9 (tree) model: network configuration, vocabulary and the constants the Python reference keeps
+//! `glycoflow.json` of a GlycoFlow-Tree model: network configuration, vocabulary and the constants the Python reference keeps
 //! in module scope. Everything the network and the samplers need is read from here, so a checkpoint of the same
 //! architecture needs no code change.
 
@@ -237,7 +237,7 @@ impl TreeMeta {
     pub fn from_json_str(s: &str) -> Result<Self> {
         if ModelKind::of_json(s)? != ModelKind::Tree {
             return Err(Error::Invalid(
-                "this is not a v9 model (glycoflow.json has no kind \"tree\"); load a v8 model with ModelMeta"
+                "this is not a GlycoFlow-Tree model (glycoflow.json has no kind \"tree\"); load a GlycoFlow (flow) model with ModelMeta"
                     .into(),
             ));
         }
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_kind_field_tells_the_generations_apart() {
-        assert_eq!(ModelKind::of_json(&v8()).unwrap(), ModelKind::Flow); // no kind: v8
+        assert_eq!(ModelKind::of_json(&v8()).unwrap(), ModelKind::Flow); // no kind: GlycoFlow (flow)
         assert_eq!(ModelKind::of_json(&v9()).unwrap(), ModelKind::Tree);
         assert!(ModelKind::of_json(r#"{"kind": "other"}"#).is_err());
         // each loader refuses the other's file with a message that names the right one
@@ -318,7 +318,7 @@ mod tests {
         assert!(e.contains("TreeModel"), "{e}");
         assert!(TreeMeta::from_json_str(&v9()).is_ok());
         let e = TreeMeta::from_json_str(&v8()).unwrap_err().to_string();
-        assert!(e.contains("not a v9"), "{e}");
+        assert!(e.contains("not a GlycoFlow-Tree"), "{e}");
         // constants and settings default to the reference's values
         let m = TreeMeta::from_json_str(&v9()).unwrap();
         assert_eq!(

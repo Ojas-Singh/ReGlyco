@@ -1,4 +1,4 @@
-//! Sample conformers of a glycan with a v9 (tree) model and write them as a multi-model PDB.
+//! Sample conformers of a glycan with a GlycoFlow-Tree model and write them as a multi-model PDB.
 //!
 //!     cargo run --release --example tree_sample -- --model DIR --sequence DGalpb1-4DGlcpNAcb1-OH --n 64 --seed 0 \
 //!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb

@@ -15,7 +15,7 @@
 //! * [`landscape`]: rarity of a conformer within a sampled ensemble (kNN, the validated
 //!   estimator) and paths between two conformers through the model's prior.
 //! * [`quality`]: the validator's heavy-atom rules on a conformer, and a light repair ([`quality::tidy`]).
-//! * [`tree`]: the v9 model, an autoregressive tree model of a glycan's internal coordinates (sequence in, conformers out;
+//! * [`tree`]: GlycoFlow-Tree, an autoregressive tree model of a glycan's internal coordinates (sequence in, conformers out;
 //!   see `docs/TREE.md`).
 //! * [`pdb`]: multi-model PDB writer and ensemble alignment (`glycoflow/api.py`).
 //!

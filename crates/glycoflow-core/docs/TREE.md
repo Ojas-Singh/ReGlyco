@@ -1,9 +1,10 @@
-# The v9 tree model in `glycoflow-core`
+# GlycoFlow-Tree in `glycoflow-core`
 
-`glycoflow_core::tree` samples conformers of a glycan from its GLYCAM sequence with the v9 model: an autoregressive model
+`glycoflow_core::tree` samples conformers of a glycan from its GLYCAM sequence with GlycoFlow-Tree, the ensemble and probability model: an autoregressive model
 of the glycan's internal coordinates along its sugar tree. It is a port of `glycoflow/tree.py` and
-`glycoflow/tree_deploy.py` (mixture head only) and is tested against them. The v8 flow model (`model`, `sampler`) is
-untouched; `ModelKind::of_json(glycoflow.json)` tells the two apart (`"kind": "tree"` is v9, no `kind` is v8).
+`glycoflow/tree_deploy.py` (mixture head only) and is tested against them. GlycoFlow, the guidable flow model used for fitting (`model`, `sampler`),
+is untouched; `ModelKind::of_json(glycoflow.json)` tells the two apart (`"kind": "tree"` is GlycoFlow-Tree, no `kind` is GlycoFlow).
+In the GlycoFlow repository and its benchmarks the two are still called v9 (tree) and v8 (flow).
 
 ## What a conformer is
 
@@ -76,7 +77,7 @@ snapshot: the bond angles that flank each glycosidic bridge are about 3 degrees 
 mean, and accumulated along the tree they are the largest part of what separates a rebuilt conformer from MD. With the table
 (`flank_table.json`, built from the 859 training glycans: 5,063 linkages, 2,684 contexts) those angles of the template are
 set, before sampling, to the mean of the linkage's context, and every slot value of the template is given back. The model
-with the table is "v9 release + flanking-angle table", the Python `tree_generate.py --seq-template --flank`.
+with the table is GlycoFlow-Tree as released ("v9 release + flanking-angle table" in the GlycoFlow benchmarks), the Python `tree_generate.py --seq-template --flank`.
 
 * The angles of a bridge (4 plus the chain atoms): x1, x2 at the anomeric carbon C1' (between the glycosidic O and its two
   ring neighbours, in atom-name order), one angle at each chain atom from the glycosidic O down to the acceptor's ring (a
@@ -110,7 +111,7 @@ with the table is "v9 release + flanking-angle table", the Python `tree_generate
 |---|---|
 | `glycoflow.safetensors` | float32 (F16 and BF16 are also read), PyTorch parameter names, only the parameters the mixture head uses; the encoder blocks' `ada.weight` is dropped (their time embedding is zero, so `ada` is its bias) |
 | `glycoflow.json` | `kind: "tree"`, `config` (the checkpoint's `TreeConfig`), `vocab`, `elements`, `constants` (bridge-angle mean and scale, pucker scale, radial-basis settings, clamps), `polish` (steps 300, lr 0.02, w_rep 100, `vdw_margin` 0.45 and the `radii` it was exported with, restraint weights 100 / 30, bond counts 2 / 3 / 3 for near, restrained and repelled pairs; the loader refuses radii that differ from `quality::vdw_radius` and a directory with the earlier `floor` setting), `library` (file name and SHA-256), `source` |
-| `residue_library.json` | the residue library the model was trained with: the template of a sequence comes from it, so model and library are a matched pair (as for v8) |
+| `residue_library.json` | the residue library: the template of a sequence comes from it, so model and library are a matched pair (as for GlycoFlow). The released directory pairs the unchanged weights with residue library v2 (templates at MD-mean bond lengths and 1-3 distances, SHA-256 79a4ff73...), the library GlycoFlow uses since model revision 4fc11cd; `glycoflow.json`'s `library` field still names the training library. The parity fixtures in `tests/` are exported with the library they are run against |
 | `flank_table.json` | optional: the flanking-angle table of the template (above); without it the model samples from the plain template |
 
 ```bash

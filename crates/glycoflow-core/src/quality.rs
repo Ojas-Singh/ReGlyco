@@ -33,7 +33,7 @@ pub const BOND_ERROR: f64 = 0.20;
 pub const OVERLAP_ADVISORY: f64 = 0.4;
 pub const OVERLAP_HARD: f64 = 0.6;
 
-/// The overlap the repair aims at: a margin below the hard limit. The v9 relaxation (`tree::relax`) pushes every heavy
+/// The overlap the repair aims at: a margin below the hard limit. The GlycoFlow-Tree relaxation (`tree::relax`) pushes every heavy
 /// pair three or more bonds apart to this overlap too.
 pub const TARGET: f64 = OVERLAP_HARD - 0.15;
 

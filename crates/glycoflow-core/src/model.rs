@@ -53,8 +53,8 @@ pub struct ModelMeta {
     pub elements: Vec<String>,
 }
 
-/// Which generation of model a `glycoflow.json` describes: the torsion flow model (v8 and earlier, no `kind` field) or
-/// the autoregressive tree model (v9, `"kind": "tree"`, see [`crate::tree`]).
+/// Which model a `glycoflow.json` describes: GlycoFlow, the torsion flow model used for fitting (no `kind` field), or
+/// GlycoFlow-Tree, the autoregressive tree model (`"kind": "tree"`, see [`crate::tree`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     /// `TorsionFlowNet` ([`ModelMeta`], [`crate::sampler`])
@@ -79,7 +79,7 @@ impl ModelMeta {
     pub fn from_json_str(s: &str) -> Result<Self> {
         if ModelKind::of_json(s)? == ModelKind::Tree {
             return Err(Error::Invalid(
-                "this is a v9 model (kind \"tree\"): load it with glycoflow_core::tree::TreeModel, not TorsionFlowNet"
+                "this is a GlycoFlow-Tree model (kind \"tree\"): load it with glycoflow_core::tree::TreeModel, not TorsionFlowNet"
                     .into(),
             ));
         }
