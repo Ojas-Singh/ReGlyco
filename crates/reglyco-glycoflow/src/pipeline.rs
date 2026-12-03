@@ -151,19 +151,22 @@ pub enum Escalation {
 
 /// Named settings of the fit and of its prior (`FitConfig`, `PriorConfig`).
 ///
-/// * `Standard`: the settings of the fitting benchmark and of the PDB-wide refit (384 guided
-///   samples x 8 Heun steps, refinements of 150 steps at 0.03, polish 300, steric polish 150,
-///   Cartesian 300, prior from 512 samples x 16 Euler steps; every Adam loop runs to the end).
-/// * `FastSafe`: `fast_safe` of the GlycoFlow fast-fit benchmark: polish 30 steps, steric polish
-///   75, search refinements 75 steps at 0.06, early stopping of every Adam loop (no pose lower by
-///   more than 0.1 over 10 steps), prior from 128 samples x 8 Euler steps; everything else as
-///   `Standard`. On the 72 held-out PDB sites of that benchmark (Python reference) 2.4x faster,
-///   median objective +0.10, and no more fits short of the deposit.
+/// * `FastSafe` (the default): `fast_safe` of the GlycoFlow fast-fit benchmark: polish 30 steps,
+///   steric polish 75, search refinements 75 steps at 0.06, early stopping of every Adam loop (no
+///   pose lower by more than 0.1 over 10 steps), prior from 128 samples x 8 Euler steps; everything
+///   else as `Standard`. On the 72 held-out PDB sites of that benchmark, 2 seeds, paired against
+///   `Standard` with this engine (CUDA, GB10): 1.37x less wall time per site (median; `fit_site`
+///   1.21x, the prior 8x), objective +0.07 (median, scored with the standard prior), 1 site worse
+///   by more than 5 and 1 better, the same 8 of 144 fits short of the deposit by more than 5.
+/// * `Standard`: the settings of the fitting benchmark and of the published PDB-wide refit (384
+///   guided samples x 8 Heun steps, refinements of 150 steps at 0.03, polish 300, steric polish
+///   150, Cartesian 300, prior from 512 samples x 16 Euler steps; every Adam loop runs to the
+///   end). Every fit before this preset existed used it; choose it to reproduce them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FitPreset {
-    #[default]
     Standard,
+    #[default]
     FastSafe,
 }
 
@@ -1331,6 +1334,10 @@ mod tests {
         for preset in FitPreset::ALL {
             assert_eq!(FitPreset::parse(preset.name()), Some(preset));
         }
+        // the defaults are the default preset's
+        assert_eq!(FitPreset::default(), FitPreset::FastSafe);
+        assert!(differences(&FitConfig::default(), &FitPreset::default().fit()).is_empty());
+        assert!(differences(&PriorConfig::default(), &FitPreset::default().prior()).is_empty());
         assert_eq!(FitPreset::parse("fast_safe"), Some(FitPreset::FastSafe));
     }
 

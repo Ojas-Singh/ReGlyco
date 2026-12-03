@@ -30,9 +30,11 @@ pub(crate) enum GlycoflowPrecisionArg {
 /// Named fit settings (`reglyco_glycoflow::FitPreset`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum GlycoflowPresetArg {
-    /// the settings of the fitting benchmark and of the PDB-wide refit (every refinement step)
+    /// the settings of the fitting benchmark and of the published PDB-wide refit (every refinement
+    /// step, prior from 512 x 16 samples); reproduces earlier fits
     Standard,
-    /// shorter refinements with early stopping and a smaller prior sample (about 2x faster)
+    /// shorter refinements with early stopping and a prior from 128 x 8 samples: the same quality on
+    /// 72 PDB sites, about 1.4x less time per site (the default)
     FastSafe,
 }
 

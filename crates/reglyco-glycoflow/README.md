@@ -60,7 +60,11 @@ steps) -> polish of the best 4 (300 steps) -> restrained Cartesian refinement of
 (`cartesian.rs`: bonds 0.02 A, 1-3 distances 0.04 A, chiral volumes 0.2 A^3; 300 Adam steps; ranking on
 objective + restraints, contact weight escalated x10 while the best pose violates the floors) -> subtree support test (gain > 5 + 0.5 per torsion) -> prior completion of
 unsupported subtrees (pinned-torsion GlycoFlow inpainting with clash guidance, labelled as
-prior-driven) -> density-ambiguous alternatives within 5 objective units.
+prior-driven) -> density-ambiguous alternatives within 5 objective units. These are the step
+counts of `FitPreset::Standard`; the default, `FitPreset::FastSafe`, refines 75 steps at 0.06,
+polishes 30 and 75 steps, stops every Adam loop once no pose improves by more than 0.1 over 10
+steps (`search::EarlyStop`) and draws the prior from 128 x 8 samples (see
+`docs/glycoflow-fitting.md`).
 
 `observation.rs` defines the `Observation` trait (prepare per glycan; evaluate energy and `dE/dx`
 per conformer, batched). The density map is its first implementation; SAXS can implement the same
