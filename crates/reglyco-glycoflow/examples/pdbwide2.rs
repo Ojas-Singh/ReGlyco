@@ -34,6 +34,11 @@
 //! Output: `results.jsonl` (one line per site), and per site `<entry>/<name>.json` (the summary,
 //! the `site_report` of the final fit, every stage) and `<entry>/<name>.pdb` (the glycan alone).
 //!
+//! `PDBWIDE_MIN_FREE_GB=<gb>`: no site starts while the machine has less memory available.
+//!
+//! `PDBWIDE_PRESET=standard|fast-safe` chooses the fit settings (`FitPreset`; default `standard`, the
+//! settings of the published v2 refit, not the library's default); the row records it as `fit_preset`.
+//!
 //! `PDBWIDE_FINAL=1` (same arguments) scores final models in place of fitting: a site with a row of
 //! the first pass and a `<entry>/<name>.final.json` beside its files ([`Final`]: its glycan as a
 //! later stage left it, such as the refinement against the diffraction data) gets a line in
@@ -74,7 +79,7 @@ use reglyco_glycoflow::workflow::{
     SiteFit, SiteRequest, extend_one, extension_report, fit_one, place_one, site_report,
 };
 use reglyco_glycoflow::{
-    ComputeDevice, GlycoflowModel, PriorCache, WorkflowInput, WorkflowOptions,
+    ComputeDevice, FitPreset, GlycoflowModel, PriorCache, WorkflowInput, WorkflowOptions,
 };
 use serde_json::{Value, json};
 
@@ -810,7 +815,18 @@ fn fit_site(
     // a map the fit does not see (the other half map, say), for the weight probe to score in
     let map2 = site["map2"].as_str().map(DensityMap::open).transpose()?;
     let residue = residue_id(field("site")?)?;
-    let mut options = WorkflowOptions::default();
+    // the fit's settings: `standard` (the published v2 refit), or PDBWIDE_PRESET=standard|fast-safe.
+    // Not the library's default: the runner draws each glycan's prior once for the whole batch, so
+    // fast-safe's smaller prior saves nothing here. On 102 pilot sites (one stream per preset at the
+    // same time) fast-safe took 1.12x less runner time, kept every decision at 52 cryo-EM sites and
+    // changed the residues built at 4 of 50 X-ray sites, one of them 18 log-likelihood units lower.
+    let preset = match std::env::var("PDBWIDE_PRESET") {
+        Ok(name) => {
+            FitPreset::parse(&name).ok_or(format!("PDBWIDE_PRESET: unknown preset {name}"))?
+        }
+        Err(_) => FitPreset::Standard,
+    };
+    let mut options = WorkflowOptions::with_preset(preset);
     options.fit.seed = seed;
     options.prior.cache = Some(priors.clone());
     // a chair set where the deposit has a boat is held between its neighbours: with the wider default
@@ -1845,6 +1861,7 @@ fn fit_site(
     );
     let mut summary = json!({
         "recipe": "v2.1",
+        "fit_preset": preset.name(),
         "deposited": deposited_sequence,
         "deposited_residues": deposit_paths.len(),
         "glycan": glycan, "sequence": sequence,
@@ -1978,6 +1995,31 @@ fn lines_of(dir: &Path, stem: &str) -> Result<Vec<Value>, Error> {
     Ok(rows)
 }
 
+/// With `PDBWIDE_MIN_FREE_GB=<gb>`, no site starts while the machine has less memory available (the
+/// GPU of a DGX Spark shares it): the stream waits.
+fn wait_for_memory() {
+    let Some(min) = std::env::var("PDBWIDE_MIN_FREE_GB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+    else {
+        return;
+    };
+    let available = || -> Option<f64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = info
+            .lines()
+            .find(|l| l.starts_with("MemAvailable:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<f64>()
+            .ok()?;
+        Some(kb / 1024.0 / 1024.0)
+    };
+    while available().is_some_and(|gb| gb < min) {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+}
+
 fn main() -> Result<(), Error> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 5 {
@@ -2062,6 +2104,7 @@ fn main() -> Result<(), Error> {
             if rescore && (was.is_none() || !dir.join(format!("{name}.final.json")).exists()) {
                 continue;
             }
+            wait_for_memory();
             let t = Instant::now();
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 let model_of = |row: &Value| Final::read(&dir, name, &row["result"]);

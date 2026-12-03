@@ -21,8 +21,8 @@ use crate::output::{
     residue_naming,
 };
 use crate::pipeline::{
-    Basin, FitConfig, FitOutcome, PriorConfig, SigmaCalibration, build_prior, calibrate_sigma,
-    density_problem, fit_site, prior_deviation, reselect,
+    Basin, FitConfig, FitOutcome, FitPreset, PriorConfig, SigmaCalibration, build_prior,
+    calibrate_sigma, density_problem, fit_site, prior_deviation, reselect,
 };
 use crate::problem::{Pose, ProblemOptions, SiteProblem, V3};
 use crate::site::{CrystalInput, Site, SiteOptions, deposited_glycan_with, load_site};
@@ -63,6 +63,27 @@ pub struct WorkflowOptions {
     /// inference: fit every candidate even when the map does not support the candidates' shared
     /// reducing-end residue on its own (`infer::glycan_from_density`); off by default
     pub infer_without_root_check: bool,
+}
+
+impl WorkflowOptions {
+    /// Default options with the fit and prior settings of `preset`.
+    pub fn with_preset(preset: FitPreset) -> Self {
+        Self {
+            fit: preset.fit(),
+            prior: preset.prior(),
+            ..Self::default()
+        }
+    }
+
+    /// Replace the fit and prior settings by those of `preset`, keeping the seed and the prior
+    /// cache.
+    pub fn set_preset(&mut self, preset: FitPreset) {
+        let (seed, cache) = (self.fit.seed, self.prior.cache.take());
+        self.fit = preset.fit();
+        self.fit.seed = seed;
+        self.prior = preset.prior();
+        self.prior.cache = cache;
+    }
 }
 
 pub struct WorkflowInput<'a> {

@@ -14,6 +14,7 @@ use reglyco_density::site_likelihood::{
 use reglyco_glycoflow::observation::DensityObservation;
 use reglyco_glycoflow::prior::MarginalPrior;
 use reglyco_glycoflow::problem::{Pose, ProblemOptions, SiteProblem, build_glycan};
+use reglyco_glycoflow::search::{EarlyStop, refine};
 use reglyco_glycoflow::site::{SequenceProvenance, Site, SymmetryInfo};
 use reglyco_glycoflow::symmetry::EnvAtom;
 
@@ -217,6 +218,7 @@ fn objective_gradients_match_finite_differences() {
         "the true pose explains the synthetic map"
     );
     let mut active = [false; 4];
+    let mut checked = 0;
     for (k, pose) in poses.iter().enumerate() {
         let ev = problem.evaluate(pose, true);
         let t = ev.terms;
@@ -230,6 +232,26 @@ fn objective_gradients_match_finite_differences() {
                 "pose {k} explains the map better than the truth"
             );
         }
+        // the trilinear interpolation of the blurred map has gradient kinks on its grid planes: a
+        // central difference across one is not the derivative (as in `parity.rs`). A step of eps
+        // moves an atom by at most ~2e-5 A (4e-5 grid units); with residue library v2 the true pose
+        // puts a C1 3.7e-6 grid units from a plane.
+        let lik = problem.observation.density().unwrap();
+        let (origin, h) = (lik.obs_blur.origin, lik.obs_blur.spacing);
+        let on_plane = ev.x.iter().enumerate().any(|(i, a)| {
+            problem.keep[i]
+                && (0..3).any(|d| {
+                    let u = (a[d] - origin[d]) / h;
+                    (u - u.round()).abs() < 1e-4
+                })
+        });
+        if on_plane {
+            println!(
+                "pose {k}: an atom lies within 1e-4 grid units of a grid plane; finite differences skipped"
+            );
+            continue;
+        }
+        checked += 1;
         let g = ev.grad.unwrap();
         let eps = 1e-6;
         let total = |p: &Pose| problem.evaluate(p, false).terms.total;
@@ -259,6 +281,10 @@ fn objective_gradients_match_finite_differences() {
     assert_eq!(
         active, [true; 4],
         "every objective term is exercised (density, env, self, prior)"
+    );
+    assert!(
+        checked >= 4,
+        "only {checked} of 5 poses away from grid planes"
     );
 }
 
@@ -370,4 +396,293 @@ fn templates_take_the_monomer_library_geometry() {
         r.energy(&placed, None)
     );
     assert!(r.energy(&placed, None) < 2.0);
+}
+
+/// The synthetic site with a map of a known glycan pose (the pose of `objective_gradients_...`), a
+/// marginal prior around it and five starts at growing distance from it.
+fn site_with_glycan() -> (SiteProblem, Vec<Pose>) {
+    let site = site();
+    let draft = problem(&site, None);
+    let nt = draft.n_torsions;
+    let template_tau: Vec<f64> = draft
+        .glycan
+        .torsions(&draft.glycan.templates[0])
+        .iter()
+        .map(|v| *v as f64)
+        .collect();
+    let truth = Pose {
+        tau: template_tau.clone(),
+        psi: 3.0,
+        phi: -1.4,
+        template: 0,
+    };
+    let x_truth = draft.place(&truth);
+    let mut atoms: Vec<SiteEnvironmentAtom> = site
+        .environment
+        .iter()
+        .map(|a| SiteEnvironmentAtom {
+            position: a.position,
+            atomic_number: a.atomic_number,
+        })
+        .collect();
+    for (i, p) in x_truth.iter().enumerate() {
+        if draft.keep[i] {
+            let z = match draft.glycan.elements[i].as_str() {
+                "C" => 6.0,
+                "N" => 7.0,
+                _ => 8.0,
+            };
+            atoms.push(SiteEnvironmentAtom {
+                position: *p,
+                atomic_number: z,
+            });
+        }
+    }
+    let lik = draft.observation.density().unwrap();
+    let mut observed = SiteBox::zeros(lik.obs_blur.origin, 0.5, lik.obs_blur.dims);
+    splat(&atoms, &mut observed, 0.81);
+    let mut rng = SplitMix64::new(11);
+    for v in &mut observed.data {
+        *v += (rng.uniform_f64() as f32 - 0.5) * 0.02;
+    }
+    let mut problem = problem(&site, Some(observed));
+    let samples: Vec<f64> = (0..64)
+        .flat_map(|_| {
+            template_tau
+                .iter()
+                .map(|t| t + (rng.uniform_f64() - 0.5) * 0.8)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    problem.prior = Some(MarginalPrior::new(samples, nt, 12.0));
+    problem.w_env = 10.0;
+    problem.w_self = 10.0;
+    let starts = (0..5)
+        .map(|k| {
+            let spread = [0.15, 0.4, 1.0, 2.0, 3.0][k];
+            Pose {
+                tau: template_tau
+                    .iter()
+                    .map(|t| t + (rng.uniform_f64() - 0.5) * spread)
+                    .collect(),
+                psi: 3.0 + (rng.uniform_f64() - 0.5) * 0.4,
+                phi: -1.4 + (rng.uniform_f64() - 0.5) * spread,
+                template: k % problem.n_templates(),
+            }
+        })
+        .collect();
+    (problem, starts)
+}
+
+/// The refinement loop before early stopping (one pose at a time, every step; PyTorch's Adam),
+/// with the lowest objective after every step.
+fn refine_reference(
+    problem: &SiteProblem,
+    start: &Pose,
+    steps: usize,
+    lr: f64,
+) -> ((Pose, f64), Vec<f64>) {
+    let nt = start.tau.len();
+    let mut params: Vec<f64> = start
+        .tau
+        .iter()
+        .copied()
+        .chain([start.psi, start.phi])
+        .collect();
+    let (mut m, mut v) = (vec![0.0; params.len()], vec![0.0; params.len()]);
+    let mut best: Option<(Vec<f64>, f64)> = None;
+    let mut lowest = Vec::new();
+    for t in 1..=steps {
+        let pose = Pose {
+            tau: params[..nt].to_vec(),
+            psi: params[nt],
+            phi: params[nt + 1],
+            template: start.template,
+        };
+        let ev = problem.evaluate(&pose, true);
+        let e = ev.terms.total;
+        if best.as_ref().is_none_or(|(_, b)| e < *b) {
+            best = Some((params.clone(), e));
+        }
+        lowest.push(best.as_ref().unwrap().1);
+        let g = ev.grad.unwrap();
+        let grad: Vec<f64> = g.tau.iter().copied().chain([g.psi, g.phi]).collect();
+        let (b1, b2, eps) = (0.9f64, 0.999f64, 1e-8f64);
+        let (bc1, bc2) = (1.0 - b1.powi(t as i32), 1.0 - b2.powi(t as i32));
+        for i in 0..params.len() {
+            m[i] = b1 * m[i] + (1.0 - b1) * grad[i];
+            v[i] = b2 * v[i] + (1.0 - b2) * grad[i] * grad[i];
+            params[i] -= lr / bc1 * m[i] / (v[i].sqrt() / bc2.sqrt() + eps);
+        }
+    }
+    let (p, e) = best.unwrap();
+    let wrap = glycoflow_core::geometry::wrap;
+    (
+        (
+            Pose {
+                tau: p[..nt].iter().map(|v| wrap(*v)).collect(),
+                psi: wrap(p[nt]),
+                phi: wrap(p[nt + 1]),
+                template: start.template,
+            },
+            e,
+        ),
+        lowest,
+    )
+}
+
+fn same_pose(a: &(Pose, f64), b: &(Pose, f64)) -> bool {
+    a.0.tau == b.0.tau && a.0.psi == b.0.psi && a.0.phi == b.0.phi && a.1 == b.1
+}
+
+#[test]
+#[ignore = "needs GLYCOFLOW_MODEL (licensed GlycoFlow model directory with residue_library.json)"]
+fn refinement_without_early_stopping_is_the_loop_before_it() {
+    let (mut problem, starts) = site_with_glycan();
+    let (steps, lr) = (60, 0.03);
+    let reference: Vec<(Pose, f64)> = starts
+        .iter()
+        .map(|s| refine_reference(&problem, s, steps, lr).0)
+        .collect();
+    // no rule: every pose on its own
+    let plain = refine(&problem, &starts, steps, lr);
+    // a rule that never fires: the batch in step with itself
+    problem.early_stop = Some(EarlyStop {
+        tol: 0.1,
+        patience: steps + 1,
+    });
+    let stepped = refine(&problem, &starts, steps, lr);
+    for k in 0..starts.len() {
+        assert!(
+            same_pose(&plain[k], &reference[k]),
+            "pose {k}: plain loop differs"
+        );
+        assert!(
+            same_pose(&stepped[k], &reference[k]),
+            "pose {k}: batch loop differs"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs GLYCOFLOW_MODEL (licensed GlycoFlow model directory with residue_library.json)"]
+fn early_stopping_ends_the_batch_by_the_reference_rule() {
+    let (mut problem, starts) = site_with_glycan();
+    let (steps, lr, rule) = (
+        400,
+        0.06,
+        EarlyStop {
+            tol: 0.1,
+            patience: 10,
+        },
+    );
+    problem.early_stop = Some(rule);
+    let before = problem.counter.snapshot().objective_gradient_evaluations;
+    let stopped = refine(&problem, &starts, steps, lr);
+    let done = (problem.counter.snapshot().objective_gradient_evaluations - before) as usize
+        / starts.len();
+    assert!(done < steps, "the batch should settle within {steps} steps");
+    // the result is that of `done` plain steps
+    let traces: Vec<((Pose, f64), Vec<f64>)> = starts
+        .iter()
+        .map(|s| refine_reference(&problem, s, steps, lr))
+        .collect();
+    for (k, s) in starts.iter().enumerate() {
+        let short = refine_reference(&problem, s, done, lr).0;
+        assert!(
+            same_pose(&stopped[k], &short),
+            "pose {k}: not the pose of {done} steps"
+        );
+    }
+    // `search.STOP` of the reference: at step k (every `patience` steps, the first check sets the
+    // reference) stop when no pose's lowest value fell by more than tol since the last check
+    let lowest_before = |k: usize| -> Vec<f64> { traces.iter().map(|t| t.1[k - 1]).collect() };
+    let mut reference: Option<Vec<f64>> = None;
+    let mut expected = steps;
+    let mut k = rule.patience;
+    while k < steps {
+        let now = lowest_before(k);
+        if let Some(r) = &reference {
+            let gain = r
+                .iter()
+                .zip(&now)
+                .map(|(a, b)| a - b)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if gain <= rule.tol {
+                expected = k;
+                break;
+            }
+        }
+        reference = Some(now);
+        k += rule.patience;
+    }
+    assert_eq!(
+        done, expected,
+        "stopped after {done} steps, the rule says {expected}"
+    );
+    println!("early stopping: {done} of {steps} steps");
+}
+
+#[test]
+#[ignore = "needs GLYCOFLOW_MODEL (licensed GlycoFlow model directory with residue_library.json)"]
+fn cartesian_batch_is_the_single_refinement_and_stops_by_the_rule() {
+    use reglyco_glycoflow::cartesian::{RestraintOptions, cartesian_refine, cartesian_refine_all};
+    let (mut problem, starts) = site_with_glycan();
+    problem.w_env = 100.0;
+    problem.w_self = 100.0;
+    let xs: Vec<Vec<[f64; 3]>> = starts.iter().map(|p| problem.place(p)).collect();
+    let templates: Vec<usize> = starts.iter().map(|p| p.template).collect();
+    let options = RestraintOptions::default();
+    let (steps, lr) = (300, 0.005);
+    let single = |problem: &SiteProblem, n: usize| -> Vec<_> {
+        xs.iter()
+            .zip(&templates)
+            .map(|(x, &t)| cartesian_refine(problem, x, t, n, lr, &options))
+            .collect()
+    };
+    let same = |a: &reglyco_glycoflow::cartesian::CartesianFit,
+                b: &reglyco_glycoflow::cartesian::CartesianFit| {
+        a.x == b.x && a.total == b.total && a.psi == b.psi
+    };
+    let reference = single(&problem, steps);
+    let plain = cartesian_refine_all(&problem, &xs, &templates, steps, lr, &options);
+    problem.early_stop = Some(EarlyStop {
+        tol: 0.1,
+        patience: steps + 1,
+    });
+    let stepped = cartesian_refine_all(&problem, &xs, &templates, steps, lr, &options);
+    for k in 0..xs.len() {
+        assert!(
+            same(&plain[k], &reference[k]),
+            "pose {k}: batch without a rule differs"
+        );
+        assert!(
+            same(&stepped[k], &reference[k]),
+            "pose {k}: batch in step differs"
+        );
+    }
+    // the fit's rule, and looser ones that end this small problem early
+    let mut stops = 0;
+    for tol in [0.1, 1.0, 10.0] {
+        problem.early_stop = Some(EarlyStop { tol, patience: 10 });
+        let before = problem.counter.snapshot().objective_gradient_evaluations;
+        let stopped = cartesian_refine_all(&problem, &xs, &templates, steps, lr, &options);
+        let done = (problem.counter.snapshot().objective_gradient_evaluations - before) as usize
+            / xs.len();
+        let short = single(&problem, done);
+        for k in 0..xs.len() {
+            assert!(
+                same(&stopped[k], &short[k]),
+                "tol {tol}, pose {k}: not the pose of {done} steps"
+            );
+        }
+        // the rule is asked after the step: a stop comes right after a check (step 10k, k >= 2)
+        assert!(
+            done == steps || (done % 10 == 1 && done > 20),
+            "tol {tol}: stopped after {done} steps"
+        );
+        stops += usize::from(done < steps);
+        println!("Cartesian early stopping, tol {tol}: {done} of {steps} steps");
+    }
+    assert!(stops > 0, "no tolerance ended the refinement early");
 }

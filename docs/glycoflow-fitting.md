@@ -116,6 +116,20 @@ change).
 When the fit uses a rare ring pucker for a built residue, only the pucker templates that share it
 are used for the members (often just the fit's own).
 
+Presets (`--glycoflow-preset`, `reglyco_glycoflow::FitPreset`): `fast-safe` (default) and `standard`.
+`standard` is the configuration of the fitting benchmark and of the published PDB-wide refit:
+refinements of 150 Adam steps at 0.03, polish 300 steps, steric polish 150, Cartesian 300, every
+step run, prior from 512 GlycoFlow samples x 16 Euler steps. `fast-safe` (the `fast_safe` candidate
+of GlycoFlow's fast-fit benchmark) changes only these: refinements 75 steps at 0.06, polish 30,
+steric polish 75, early stopping of every Adam loop of the fit (a batch of poses stops when none
+has lowered its lowest objective by more than 0.1 over the last 10 steps), prior from 128 samples x
+8 Euler steps. On GlycoFlow's 72 held-out benchmark sites (36 X-ray, 36 cryo-EM), 2 seeds, CUDA on
+a GB10, paired against `standard`: wall time per site 5.4 -> 3.9 s (median; paired speed-up 1.37,
+`fit_site` 1.21, the prior 8x; the site's preparation, about 2.1 s, is the same), objective
+(scored with the standard prior) +0.07 median, 1 site worse by more than 5 and 1 better by 8, the
+same 8 of 144 fits short of the deposit by more than 5, validity 140/144 for both. Use
+`standard` to reproduce earlier fits.
+
 Options: `--glycoflow-samples` (default 384), `--glycoflow-steps` (default 8; 768 x 32 gave the
 same core/supported recovery on 6 sites x 3 seeds at 8x the network cost), `--glycoflow-basins`, `--glycoflow-prior-weight`,
 `--glycoflow-no-prior`, `--glycoflow-clash-weight` (final contact weight, default 100),

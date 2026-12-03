@@ -390,49 +390,159 @@ impl Adam {
     }
 }
 
-/// Continuous refinement of torsions and attachment angles (Adam), returning the best pose
-/// visited and its objective (`methods.refine`).
-pub fn refine(problem: &SiteProblem, poses: &[Pose], steps: usize, lr: f64) -> Vec<(Pose, f64)> {
-    problem.counter.add_objective_grad(poses.len() * steps);
-    poses
-        .par_iter()
-        .map(|start| {
-            let nt = start.tau.len();
-            let mut params: Vec<f64> = start
-                .tau
+/// Early stopping of the Adam loops of a fit (`search.STOP` of the Python reference): a loop over
+/// a batch of poses ends when no pose has lowered its lowest objective by more than `tol` over the
+/// last `patience` steps. The rule is checked every `patience` steps, from step `patience` on,
+/// against the lowest values when it was last checked; the batch stops together, so a pose that
+/// has settled keeps moving while another still improves (as in the reference, which optimises
+/// the batch as one tensor).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct EarlyStop {
+    pub tol: f64,
+    pub patience: usize,
+}
+
+/// The state of [`EarlyStop`] over one loop.
+pub(crate) struct StopRule {
+    rule: Option<EarlyStop>,
+    reference: Option<Vec<f64>>,
+    at: usize,
+}
+
+impl StopRule {
+    pub(crate) fn new(rule: Option<EarlyStop>) -> Self {
+        Self {
+            rule,
+            reference: None,
+            at: 0,
+        }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.rule.is_some()
+    }
+
+    /// At step `k`, with `lowest` the lowest objective of every pose so far: whether the loop
+    /// ends here.
+    pub(crate) fn stop(&mut self, k: usize, lowest: &[f64]) -> bool {
+        let Some(rule) = self.rule else {
+            return false;
+        };
+        if k < self.at + rule.patience.max(1) {
+            return false;
+        }
+        if let Some(reference) = &self.reference {
+            let gain = reference
                 .iter()
-                .copied()
-                .chain([start.psi, start.phi])
-                .collect();
-            let mut adam = Adam::new(params.len(), lr);
-            let mut best: Option<(Vec<f64>, f64)> = None;
-            for _ in 0..steps {
-                let pose = Pose {
-                    tau: params[..nt].to_vec(),
-                    psi: params[nt],
-                    phi: params[nt + 1],
-                    template: start.template,
-                };
-                let ev = problem.evaluate(&pose, true);
-                let e = ev.terms.total;
-                if best.as_ref().is_none_or(|(_, b)| e < *b) {
-                    best = Some((params.clone(), e));
-                }
-                let g = ev.grad.expect("gradient");
-                let grad: Vec<f64> = g.tau.iter().copied().chain([g.psi, g.phi]).collect();
-                adam.step(&mut params, &grad);
+                .zip(lowest)
+                .map(|(r, l)| r - l)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if gain <= rule.tol {
+                return true;
             }
-            let (p, e) = best.unwrap_or((params, f64::INFINITY));
-            (
-                Pose {
-                    tau: p[..nt].iter().map(|v| wrap(*v)).collect(),
-                    psi: wrap(p[nt]),
-                    phi: wrap(p[nt + 1]),
-                    template: start.template,
-                },
-                e,
-            )
-        })
+        }
+        self.reference = Some(lowest.to_vec());
+        self.at = k;
+        false
+    }
+}
+
+/// One pose under [`refine`].
+struct RefineRun {
+    params: Vec<f64>,
+    adam: Adam,
+    best: Option<(Vec<f64>, f64)>,
+}
+
+impl RefineRun {
+    fn new(start: &Pose, lr: f64) -> Self {
+        let params: Vec<f64> = start
+            .tau
+            .iter()
+            .copied()
+            .chain([start.psi, start.phi])
+            .collect();
+        let adam = Adam::new(params.len(), lr);
+        Self {
+            params,
+            adam,
+            best: None,
+        }
+    }
+
+    fn lowest(&self) -> f64 {
+        self.best.as_ref().map_or(f64::INFINITY, |b| b.1)
+    }
+
+    fn step(&mut self, problem: &SiteProblem, template: usize) {
+        let nt = self.params.len() - 2;
+        let pose = Pose {
+            tau: self.params[..nt].to_vec(),
+            psi: self.params[nt],
+            phi: self.params[nt + 1],
+            template,
+        };
+        let ev = problem.evaluate(&pose, true);
+        let e = ev.terms.total;
+        if self.best.as_ref().is_none_or(|(_, b)| e < *b) {
+            self.best = Some((self.params.clone(), e));
+        }
+        let g = ev.grad.expect("gradient");
+        let grad: Vec<f64> = g.tau.iter().copied().chain([g.psi, g.phi]).collect();
+        self.adam.step(&mut self.params, &grad);
+    }
+
+    fn finish(self, template: usize) -> (Pose, f64) {
+        let nt = self.params.len() - 2;
+        let (p, e) = self.best.unwrap_or((self.params, f64::INFINITY));
+        (
+            Pose {
+                tau: p[..nt].iter().map(|v| wrap(*v)).collect(),
+                psi: wrap(p[nt]),
+                phi: wrap(p[nt + 1]),
+                template,
+            },
+            e,
+        )
+    }
+}
+
+/// Continuous refinement of torsions and attachment angles (Adam), returning the best pose
+/// visited and its objective (`methods.refine`). With the problem's [`EarlyStop`]
+/// (`SiteProblem::early_stop`, set by `fit_site` from `FitConfig::early_stop`) the batch stops
+/// once no pose improves; without it every pose runs `steps` steps on its own.
+pub fn refine(problem: &SiteProblem, poses: &[Pose], steps: usize, lr: f64) -> Vec<(Pose, f64)> {
+    let mut rule = StopRule::new(problem.early_stop);
+    if !rule.active() {
+        problem.counter.add_objective_grad(poses.len() * steps);
+        return poses
+            .par_iter()
+            .map(|start| {
+                let mut run = RefineRun::new(start, lr);
+                for _ in 0..steps {
+                    run.step(problem, start.template);
+                }
+                run.finish(start.template)
+            })
+            .collect();
+    }
+    // the batch moves step by step together, so that it can stop together
+    let mut runs: Vec<RefineRun> = poses.iter().map(|p| RefineRun::new(p, lr)).collect();
+    let mut done = 0;
+    for k in 0..steps {
+        let lowest: Vec<f64> = runs.iter().map(RefineRun::lowest).collect();
+        if rule.stop(k, &lowest) {
+            break;
+        }
+        runs.par_iter_mut()
+            .zip(poses)
+            .for_each(|(run, start)| run.step(problem, start.template));
+        done += 1;
+    }
+    problem.counter.add_objective_grad(poses.len() * done);
+    runs.into_iter()
+        .zip(poses)
+        .map(|(run, start)| run.finish(start.template))
         .collect()
 }
 

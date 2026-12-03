@@ -19,7 +19,7 @@ use reglyco_density::site_likelihood::{
 
 use crate::cartesian::{
     CartesianFit, DataWeight, RestraintOptions, Restraints, cartesian_refine, cartesian_refine_all,
-    cartesian_refine_traced, refine_weighted_up,
+    cartesian_refine_batch, refine_weighted_up,
 };
 use crate::counter::CounterSnapshot;
 use crate::error::{Result, invalid};
@@ -28,7 +28,7 @@ use crate::model::GlycoflowModel;
 use crate::observation::{DensityObservation, Observation};
 use crate::prior::{MarginalPrior, PriorDeviation, RARE_PERCENTILE, RareTorsion};
 use crate::problem::{Pose, ProblemOptions, SiteProblem, Terms, V3, build_glycan, max_span};
-use crate::search::{method_b, refine, sample_free};
+use crate::search::{EarlyStop, method_b, refine, sample_free};
 use crate::site::Site;
 use crate::support::{
     Completion, SubtreeSupport, complete_from_prior, subtree_support, supported_atoms,
@@ -122,6 +122,10 @@ pub struct FitConfig {
     #[serde(skip)]
     pub coordinate_start: Option<CoordinateStart>,
     pub coordinate_bases: usize,
+    /// early stopping of every Adam loop of the fit (the search, re-noise and polish refinements
+    /// and the Cartesian stage; not the final refinement with the map weighted up): None runs
+    /// every step (`search::EarlyStop`)
+    pub early_stop: Option<EarlyStop>,
 }
 
 /// Standard deviation of the springs that hold known atoms in place while their covalent
@@ -145,8 +149,86 @@ pub enum Escalation {
     Selected,
 }
 
+/// Named settings of the fit and of its prior (`FitConfig`, `PriorConfig`).
+///
+/// * `FastSafe` (the default): `fast_safe` of the GlycoFlow fast-fit benchmark: polish 30 steps,
+///   steric polish 75, search refinements 75 steps at 0.06, early stopping of every Adam loop (no
+///   pose lower by more than 0.1 over 10 steps), prior from 128 samples x 8 Euler steps; everything
+///   else as `Standard`. On the 72 held-out PDB sites of that benchmark, 2 seeds, paired against
+///   `Standard` with this engine (CUDA, GB10): 1.37x less wall time per site (median; `fit_site`
+///   1.21x, the prior 8x), objective +0.07 (median, scored with the standard prior), 1 site worse
+///   by more than 5 and 1 better, the same 8 of 144 fits short of the deposit by more than 5.
+/// * `Standard`: the settings of the fitting benchmark and of the published PDB-wide refit (384
+///   guided samples x 8 Heun steps, refinements of 150 steps at 0.03, polish 300, steric polish
+///   150, Cartesian 300, prior from 512 samples x 16 Euler steps; every Adam loop runs to the
+///   end). Every fit before this preset existed used it; choose it to reproduce them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FitPreset {
+    Standard,
+    #[default]
+    FastSafe,
+}
+
+impl FitPreset {
+    pub const ALL: [FitPreset; 2] = [FitPreset::Standard, FitPreset::FastSafe];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FitPreset::Standard => "standard",
+            FitPreset::FastSafe => "fast-safe",
+        }
+    }
+
+    /// The preset of a name (`standard`, `fast-safe`; `fast_safe` is read too).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.replace('_', "-").as_str() {
+            "standard" => Some(FitPreset::Standard),
+            "fast-safe" => Some(FitPreset::FastSafe),
+            _ => None,
+        }
+    }
+
+    pub fn fit(self) -> FitConfig {
+        let standard = FitConfig::standard();
+        match self {
+            FitPreset::Standard => standard,
+            FitPreset::FastSafe => FitConfig {
+                refine_steps: 75,
+                refine_lr: 0.06,
+                polish_steps: 30,
+                steric_steps: 75,
+                early_stop: Some(EarlyStop {
+                    tol: 0.1,
+                    patience: 10,
+                }),
+                ..standard
+            },
+        }
+    }
+
+    pub fn prior(self) -> PriorConfig {
+        let standard = PriorConfig::standard();
+        match self {
+            FitPreset::Standard => standard,
+            FitPreset::FastSafe => PriorConfig {
+                n_samples: 128,
+                steps: 8,
+                ..standard
+            },
+        }
+    }
+}
+
 impl Default for FitConfig {
     fn default() -> Self {
+        FitPreset::default().fit()
+    }
+}
+
+impl FitConfig {
+    /// The settings of [`FitPreset::Standard`].
+    pub fn standard() -> Self {
         Self {
             seed: 0,
             n_samples: 384,
@@ -193,6 +275,7 @@ impl Default for FitConfig {
             extra_starts: Vec::new(),
             coordinate_start: None,
             coordinate_bases: 2,
+            early_stop: None,
         }
     }
 }
@@ -237,6 +320,13 @@ fn prior_key(problem: &SiteProblem, sampler: &Sampler, config: &PriorConfig) -> 
 
 impl Default for PriorConfig {
     fn default() -> Self {
+        FitPreset::default().prior()
+    }
+}
+
+impl PriorConfig {
+    /// The prior of [`FitPreset::Standard`].
+    pub fn standard() -> Self {
         Self {
             enabled: true,
             n_samples: 512,
@@ -526,6 +616,19 @@ pub fn prior_deviation(problem: &SiteProblem, x: &[V3]) -> Option<PriorDeviation
 /// Fit one site (`pipeline.fit_site`). The problem's prior (if any) must already be set. The
 /// problem is left with the final contact weights, so later evaluations use the final objective.
 pub fn fit_site(
+    problem: &mut SiteProblem,
+    sampler: &Sampler,
+    config: &FitConfig,
+) -> Result<FitOutcome> {
+    // the Adam loops of this fit stop early by the config's rule; what runs on the problem after
+    // the fit (extension, re-selection, a runner's own refinements) runs every step again
+    let outer = std::mem::replace(&mut problem.early_stop, config.early_stop);
+    let outcome = fit_site_steps(problem, sampler, config);
+    problem.early_stop = outer;
+    outcome
+}
+
+fn fit_site_steps(
     problem: &mut SiteProblem,
     sampler: &Sampler,
     config: &FitConfig,
@@ -903,16 +1006,17 @@ pub fn fit_site(
                         sd_amide: r.sd_amide / factor.sqrt(),
                     };
                     let pass = format!("escalation x{factor}");
-                    let up = cartesian_refine_traced(
+                    let up = cartesian_refine_batch(
                         problem,
-                        &fits[b].x,
-                        templates[b],
+                        std::slice::from_ref(&fits[b].x),
+                        &templates[b..=b],
                         config.cartesian_steps,
                         config.cartesian_lr,
                         &scaled,
-                        Some((b, pass.as_str())),
-                    );
-                    problem.counter.add_objective_grad(config.cartesian_steps);
+                        &[b],
+                        pass.as_str(),
+                    )
+                    .remove(0);
                     problem.w_env = w0;
                     problem.w_self = w0;
                     // re-scored at the ranking weight
@@ -1161,6 +1265,81 @@ fn polish_top(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fields in which two serialised configs differ, with their values.
+    fn differences<T: serde::Serialize>(a: &T, b: &T) -> Vec<(String, String, String)> {
+        let (a, b) = (
+            serde_json::to_value(a).unwrap(),
+            serde_json::to_value(b).unwrap(),
+        );
+        let (a, b) = (a.as_object().unwrap(), b.as_object().unwrap());
+        let mut out: Vec<_> = a
+            .iter()
+            .filter(|(k, v)| b.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), v.to_string(), b[k].to_string()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn fast_safe_changes_only_its_own_settings() {
+        let (standard, fast) = (FitPreset::Standard, FitPreset::FastSafe);
+        let fit = differences(&standard.fit(), &fast.fit());
+        let names: Vec<&str> = fit.iter().map(|d| d.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "early_stop",
+                "polish_steps",
+                "refine_lr",
+                "refine_steps",
+                "steric_steps"
+            ],
+            "{fit:?}"
+        );
+        let f = fast.fit();
+        assert_eq!(
+            (f.refine_steps, f.refine_lr, f.polish_steps, f.steric_steps),
+            (75, 0.06, 30, 75)
+        );
+        assert_eq!(
+            f.early_stop,
+            Some(EarlyStop {
+                tol: 0.1,
+                patience: 10
+            })
+        );
+        let prior = differences(&standard.prior(), &fast.prior());
+        assert_eq!(
+            prior,
+            [
+                (
+                    "n_samples".to_string(),
+                    "512".to_string(),
+                    "128".to_string()
+                ),
+                ("steps".to_string(), "16".to_string(), "8".to_string())
+            ]
+        );
+        // the standard preset is the configuration every earlier fit used
+        let s = standard.fit();
+        assert_eq!(
+            (s.refine_steps, s.refine_lr, s.polish_steps, s.steric_steps),
+            (150, 0.03, 300, 150)
+        );
+        assert_eq!(s.early_stop, None);
+        let p = standard.prior();
+        assert_eq!((p.n_samples, p.steps), (512, 16));
+        for preset in FitPreset::ALL {
+            assert_eq!(FitPreset::parse(preset.name()), Some(preset));
+        }
+        // the defaults are the default preset's
+        assert_eq!(FitPreset::default(), FitPreset::FastSafe);
+        assert!(differences(&FitConfig::default(), &FitPreset::default().fit()).is_empty());
+        assert!(differences(&PriorConfig::default(), &FitPreset::default().prior()).is_empty());
+        assert_eq!(FitPreset::parse("fast_safe"), Some(FitPreset::FastSafe));
+    }
 
     #[test]
     fn the_map_tells_for_known_positions_by_a_margin_or_by_a_share() {
