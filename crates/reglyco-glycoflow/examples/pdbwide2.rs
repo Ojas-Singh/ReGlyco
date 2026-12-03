@@ -36,8 +36,8 @@
 //!
 //! `PDBWIDE_MIN_FREE_GB=<gb>`: no site starts while the machine has less memory available.
 //!
-//! `PDBWIDE_PRESET=standard|fast-safe` chooses the fit settings (`FitPreset`; default: the library's
-//! default; the published v2 refit ran `standard`); the row records it as `fit_preset`.
+//! `PDBWIDE_PRESET=standard|fast-safe` chooses the fit settings (`FitPreset`; default `standard`, the
+//! settings of the published v2 refit, not the library's default); the row records it as `fit_preset`.
 //!
 //! `PDBWIDE_FINAL=1` (same arguments) scores final models in place of fitting: a site with a row of
 //! the first pass and a `<entry>/<name>.final.json` beside its files ([`Final`]: its glycan as a
@@ -815,13 +815,16 @@ fn fit_site(
     // a map the fit does not see (the other half map, say), for the weight probe to score in
     let map2 = site["map2"].as_str().map(DensityMap::open).transpose()?;
     let residue = residue_id(field("site")?)?;
-    // the fit's settings: the library default, or PDBWIDE_PRESET=standard|fast-safe (the published
-    // v2 refit ran `standard`)
+    // the fit's settings: `standard` (the published v2 refit), or PDBWIDE_PRESET=standard|fast-safe.
+    // Not the library's default: the runner draws each glycan's prior once for the whole batch, so
+    // fast-safe's smaller prior saves nothing here. On 102 pilot sites (one stream per preset at the
+    // same time) fast-safe took 1.12x less runner time, kept every decision at 52 cryo-EM sites and
+    // changed the residues built at 4 of 50 X-ray sites, one of them 18 log-likelihood units lower.
     let preset = match std::env::var("PDBWIDE_PRESET") {
         Ok(name) => {
             FitPreset::parse(&name).ok_or(format!("PDBWIDE_PRESET: unknown preset {name}"))?
         }
-        Err(_) => FitPreset::default(),
+        Err(_) => FitPreset::Standard,
     };
     let mut options = WorkflowOptions::with_preset(preset);
     options.fit.seed = seed;
