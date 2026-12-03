@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 /// Hugging Face repository of the model.
 const REPOSITORY: &str = "Ojas-Singh/glycoflow";
 /// Repository revision that is downloaded: this engine is tested against this model.
-const REVISION: &str = "e874512fa1b217c864865011f5a51a4de1e6ae3d";
+const REVISION: &str = "4fc11cdd7e8b4ababe810233893bae8882a993bd";
 /// Model files and their SHA-256 at `REVISION`.
 const FILES: [(&str, &str); 3] = [
     (
@@ -34,7 +34,7 @@ const FILES: [(&str, &str); 3] = [
     ),
     (
         "residue_library.json",
-        "053ae107a75315aa1bca16d6c3f091a3c0fed2d08aeb5ca456af3b2dcefdaf9e",
+        "79a4ff7322db1065935df16dd0a0e17c5c0b053e214fb79ccb4fb0271c8e2366",
     ),
 ];
 const LICENSE_URL: &str = "https://huggingface.co/Ojas-Singh/glycoflow/blob/main/LICENSE";
