@@ -14,7 +14,7 @@ use rayon::prelude::*;
 
 use crate::observer::CartesianStep;
 use crate::problem::{SiteProblem, Terms, V3, dihedral};
-use crate::search::Adam;
+use crate::search::{Adam, StopRule};
 
 #[inline]
 fn sub(a: V3, b: V3) -> V3 {
@@ -495,57 +495,158 @@ pub fn cartesian_refine_weighted(
     weighted: Option<&[bool]>,
     trace: Option<(usize, &str)>,
 ) -> CartesianFit {
-    let observer = problem.observer.get().zip(trace);
-    let r = Restraints::new(problem, template, options);
-    let n = problem.n_atoms;
-    // the aglycone atom stays on the protein; hydrogens move with their bond restraints
-    let free: Vec<bool> = problem.movable[..n].to_vec();
-    let mut p: Vec<f64> = x0.iter().flat_map(|v| v.iter().copied()).collect();
-    let mut adam = Adam::new(p.len(), lr);
-    let to_x = |p: &[f64]| -> Vec<V3> { p.chunks(3).map(|c| [c[0], c[1], c[2]]).collect() };
+    let mut run = CartesianRun::new(problem, x0, template, lr, options);
     for iteration in 0..steps {
-        let x = to_x(&p);
-        let mut g = vec![[0.0; 3]; n];
+        run.step(problem, iteration, steps, data_weight, weighted, trace);
+    }
+    run.finish(problem, x0)
+}
+
+/// One set of coordinates under Cartesian refinement.
+struct CartesianRun {
+    restraints: Restraints,
+    free: Vec<bool>,
+    p: Vec<f64>,
+    adam: Adam,
+    /// lowest objective + restraint energy so far (early stopping)
+    lowest: f64,
+}
+
+impl CartesianRun {
+    fn new(
+        problem: &SiteProblem,
+        x0: &[V3],
+        template: usize,
+        lr: f64,
+        options: &RestraintOptions,
+    ) -> Self {
+        let restraints = Restraints::new(problem, template, options);
+        // the aglycone atom stays on the protein; hydrogens move with their bond restraints
+        let free: Vec<bool> = problem.movable[..problem.n_atoms].to_vec();
+        let p: Vec<f64> = x0.iter().flat_map(|v| v.iter().copied()).collect();
+        let adam = Adam::new(p.len(), lr);
+        Self {
+            restraints,
+            free,
+            p,
+            adam,
+            lowest: f64::INFINITY,
+        }
+    }
+
+    fn x(&self) -> Vec<V3> {
+        self.p.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+    }
+
+    fn step(
+        &mut self,
+        problem: &SiteProblem,
+        iteration: usize,
+        iterations: usize,
+        data_weight: f64,
+        weighted: Option<&[bool]>,
+        trace: Option<(usize, &str)>,
+    ) {
+        let x = self.x();
+        let mut g = vec![[0.0; 3]; problem.n_atoms];
         let (terms, _) =
             coordinate_objective_weighted(problem, &x, Some(&mut g), data_weight, weighted);
-        let e_restraint = r.energy(&x, Some(&mut g));
-        if let Some((o, (basin, pass))) = observer {
+        let e_restraint = self.restraints.energy(&x, Some(&mut g));
+        if let Some((o, (basin, pass))) = problem.observer.get().zip(trace) {
             o.cartesian_step(&CartesianStep {
                 basin,
                 pass,
                 iteration,
-                iterations: steps,
+                iterations,
                 x: &x,
                 terms: &terms,
                 e_restraint,
             });
         }
+        self.lowest = self.lowest.min(terms.total + e_restraint);
         let grad: Vec<f64> = g
             .iter()
-            .zip(&free)
+            .zip(&self.free)
             .flat_map(|(v, f)| if *f { *v } else { [0.0; 3] })
             .collect();
-        adam.step(&mut p, &grad);
+        self.adam.step(&mut self.p, &grad);
     }
-    let x = to_x(&p);
-    let (terms, psi) = coordinate_objective(problem, &x, None);
-    let e_restraint = r.energy(&x, None);
-    let (bond_rmsd, one_three_rmsd) = r.deviations(&x);
-    let max_shift = x
+
+    fn finish(self, problem: &SiteProblem, x0: &[V3]) -> CartesianFit {
+        let x = self.x();
+        let r = &self.restraints;
+        let (terms, psi) = coordinate_objective(problem, &x, None);
+        let e_restraint = r.energy(&x, None);
+        let (bond_rmsd, one_three_rmsd) = r.deviations(&x);
+        let max_shift = x
+            .iter()
+            .zip(x0)
+            .map(|(a, b)| norm(sub(*a, *b)))
+            .fold(0.0, f64::max);
+        CartesianFit {
+            psi,
+            total: terms.total + e_restraint,
+            terms,
+            e_restraint,
+            bond_rmsd,
+            one_three_rmsd,
+            max_shift,
+            x,
+        }
+    }
+}
+
+/// Cartesian refinement of a batch of poses at weight 1 with the problem's
+/// [`EarlyStop`](crate::search::EarlyStop)
+/// (`SiteProblem::early_stop`): the batch stops once no pose has lowered its objective + restraint
+/// energy by more than the tolerance over the last `patience` steps (`cartesian.cartesian_refine` of
+/// the Python reference with `search.STOP`). Without a rule every pose runs `steps` steps, as
+/// [`cartesian_refine_traced`]. Pose `k` is reported to the observer as basin `basins[k]` in `pass`.
+#[allow(clippy::too_many_arguments)]
+pub fn cartesian_refine_batch(
+    problem: &SiteProblem,
+    xs: &[Vec<V3>],
+    templates: &[usize],
+    steps: usize,
+    lr: f64,
+    options: &RestraintOptions,
+    basins: &[usize],
+    pass: &str,
+) -> Vec<CartesianFit> {
+    let mut rule = StopRule::new(problem.early_stop);
+    if !rule.active() {
+        problem.counter.add_objective_grad(xs.len() * steps);
+        return xs
+            .par_iter()
+            .zip(templates)
+            .zip(basins)
+            .map(|((x, &t), &basin)| {
+                cartesian_refine_traced(problem, x, t, steps, lr, options, Some((basin, pass)))
+            })
+            .collect();
+    }
+    let mut runs: Vec<CartesianRun> = xs
         .iter()
-        .zip(x0)
-        .map(|(a, b)| norm(sub(*a, *b)))
-        .fold(0.0, f64::max);
-    CartesianFit {
-        psi,
-        total: terms.total + e_restraint,
-        terms,
-        e_restraint,
-        bond_rmsd,
-        one_three_rmsd,
-        max_shift,
-        x,
+        .zip(templates)
+        .map(|(x, &t)| CartesianRun::new(problem, x, t, lr, options))
+        .collect();
+    let mut done = 0;
+    for k in 0..steps {
+        runs.par_iter_mut()
+            .zip(basins)
+            .for_each(|(run, &basin)| run.step(problem, k, steps, 1.0, None, Some((basin, pass))));
+        done += 1;
+        // the reference takes the step before it asks the rule, with the value before the step
+        let lowest: Vec<f64> = runs.iter().map(|r| r.lowest).collect();
+        if rule.stop(k, &lowest) {
+            break;
+        }
     }
+    problem.counter.add_objective_grad(xs.len() * done);
+    runs.into_iter()
+        .zip(xs)
+        .map(|(run, x0)| run.finish(problem, x0))
+        .collect()
 }
 
 /// The final refinement of the selected model, with the map weighted up against the restraints
@@ -654,7 +755,8 @@ pub fn refine_weighted_up(
     })
 }
 
-/// `cartesian_refine` of every pose, in parallel.
+/// `cartesian_refine` of every pose, in parallel (with the problem's early stopping, see
+/// [`cartesian_refine_batch`]).
 pub fn cartesian_refine_all(
     problem: &SiteProblem,
     xs: &[Vec<V3>],
@@ -663,14 +765,10 @@ pub fn cartesian_refine_all(
     lr: f64,
     options: &RestraintOptions,
 ) -> Vec<CartesianFit> {
-    problem.counter.add_objective_grad(xs.len() * steps);
-    xs.par_iter()
-        .zip(templates)
-        .enumerate()
-        .map(|(basin, (x, &t))| {
-            cartesian_refine_traced(problem, x, t, steps, lr, options, Some((basin, "refine")))
-        })
-        .collect()
+    let basins: Vec<usize> = (0..xs.len()).collect();
+    cartesian_refine_batch(
+        problem, xs, templates, steps, lr, options, &basins, "refine",
+    )
 }
 
 #[cfg(test)]

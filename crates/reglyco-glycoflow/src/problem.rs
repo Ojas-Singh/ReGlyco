@@ -512,6 +512,9 @@ pub struct SiteProblem {
     /// search can then reach a strained link the map asks for (deposits with twisted Asn amides)
     pub full_psi_grid: bool,
     pub observer: crate::observer::Observer,
+    /// early stopping of the Adam loops (`search::refine`, the Cartesian stage) while set: `fit_site`
+    /// sets it from `FitConfig::early_stop` for the duration of the fit; None otherwise
+    pub early_stop: Option<crate::search::EarlyStop>,
 }
 
 /// One evaluated pose.
@@ -722,6 +725,7 @@ impl SiteProblem {
             score_only: None,
             full_psi_grid: false,
             observer: crate::observer::Observer::default(),
+            early_stop: None,
             glycan,
         };
         if options.ideal_geometry {

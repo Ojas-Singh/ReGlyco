@@ -10,7 +10,7 @@ use reglyco_glycoflow::glycoflow_core::model::Precision;
 use reglyco_glycoflow::workflow::{
     SiteRequest, WorkflowInput, WorkflowOptions, run, write_outputs,
 };
-use reglyco_glycoflow::{ComputeDevice, GlycoflowModel, SymmetryMode};
+use reglyco_glycoflow::{ComputeDevice, FitPreset, GlycoflowModel, SymmetryMode};
 
 use super::glycoflow_model::ModelSource;
 use super::{RefineArgs, dry_options, fetch_protein, parse_site, resolve_density_map_for_refine};
@@ -25,6 +25,32 @@ pub(crate) enum GlycoflowDeviceArg {
 pub(crate) enum GlycoflowPrecisionArg {
     F32,
     Bf16,
+}
+
+/// Named fit settings (`reglyco_glycoflow::FitPreset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum GlycoflowPresetArg {
+    /// the settings of the fitting benchmark and of the PDB-wide refit (every refinement step)
+    Standard,
+    /// shorter refinements with early stopping and a smaller prior sample (about 2x faster)
+    FastSafe,
+}
+
+impl GlycoflowPresetArg {
+    fn preset(self) -> FitPreset {
+        match self {
+            GlycoflowPresetArg::Standard => FitPreset::Standard,
+            GlycoflowPresetArg::FastSafe => FitPreset::FastSafe,
+        }
+    }
+
+    /// The library's default preset.
+    pub(crate) fn default_preset() -> Self {
+        match FitPreset::default() {
+            FitPreset::Standard => GlycoflowPresetArg::Standard,
+            FitPreset::FastSafe => GlycoflowPresetArg::FastSafe,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -48,6 +74,10 @@ pub(crate) struct GlycoflowArgs {
     pub(crate) device: GlycoflowDeviceArg,
     #[arg(long = "glycoflow-precision", value_enum, default_value_t = GlycoflowPrecisionArg::F32)]
     pub(crate) precision: GlycoflowPrecisionArg,
+    /// Fit settings: refinement lengths, early stopping and the prior sample (the samples, steps
+    /// and basins below apply to either).
+    #[arg(long = "glycoflow-preset", value_enum, default_value_t = GlycoflowPresetArg::default_preset())]
+    pub(crate) preset: GlycoflowPresetArg,
     /// Observation-guided GlycoFlow samples per site.
     #[arg(long = "glycoflow-samples", default_value_t = 384)]
     pub(crate) samples: usize,
@@ -149,7 +179,7 @@ pub(crate) fn run_refine_glycoflow(arguments: RefineArgs, started: Instant) -> a
         );
     }
     let model = GlycoflowModel::load(&dir, device, precision)?;
-    let mut options = WorkflowOptions::default();
+    let mut options = WorkflowOptions::with_preset(g.preset.preset());
     options.fit.seed = arguments.common.seed;
     options.fit.n_samples = g.samples;
     options.fit.flow_steps = g.steps;
