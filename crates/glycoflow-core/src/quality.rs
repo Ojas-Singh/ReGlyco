@@ -33,6 +33,10 @@ pub const BOND_ERROR: f64 = 0.20;
 pub const OVERLAP_ADVISORY: f64 = 0.4;
 pub const OVERLAP_HARD: f64 = 0.6;
 
+/// The overlap the repair aims at: a margin below the hard limit. The GlycoFlow-Tree relaxation (`tree::relax`) pushes every heavy
+/// pair three or more bonds apart to this overlap too.
+pub const TARGET: f64 = OVERLAP_HARD - 0.15;
+
 /// Adam's denominator floor. Adam scales every step to the size of its gradient, so a torsion with
 /// a vanishing gradient would still take full steps steered by rounding noise; a floor well above
 /// that noise keeps such torsions still and the repair a smooth function of its input.
@@ -234,7 +238,6 @@ pub fn tidy(checker: &Checker, topology: &Topology, x: &mut [[f32; 3]]) -> Tidie
 
     // 1. torsions: contacts against a pull back to where each torsion started; a second pass with a
     //    weaker pull for the contacts the first could not clear
-    const TARGET: f64 = OVERLAP_HARD - 0.15;
     if !topology.quads.is_empty() {
         let nt = topology.quads.len();
         let mut turned = vec![0.0f64; nt];

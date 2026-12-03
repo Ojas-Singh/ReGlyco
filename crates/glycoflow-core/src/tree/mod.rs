@@ -1,0 +1,500 @@
+//! GlycoFlow-Tree: an autoregressive model of a glycan's internal coordinates along its tree.
+//!
+//! A conformer is one value per *slot*: for every sugar its ring pucker, the torsions and bridge angle of the linkage to
+//! its parent and its own side torsions ([`tables`]). Sugars are placed one at a time, parent before child; the
+//! probability of a sugar's slots is conditioned on the topology and on the realised 3D arrangement of the sugars placed
+//! before it, and every slot on the slots before it. Every factor is a mixture density (von Mises for a torsion,
+//! Gaussian for an angle or a pucker component). The coordinates are rebuilt from a rigid template, the heavy atoms are
+//! relaxed ([`relax`]) and, on request, the polar hydrogens put back ([`hydrogens`]).
+//!
+//! ```ignore
+//! let lib = ResidueLibrary::from_json_slice(&library_bytes)?;
+//! let model = TreeModel::load(&weights_bytes, &meta_json)?;
+//! let built = lib.build("DGalpb1-4DGlcpNAcb1-OH", None)?;
+//! let ens = model.sample(&built, 64, 0, &TreeOptions::default())?;
+//! let first = ens.conformer(0); // heavy atoms of conformer 0, atom indices in ens.atoms
+//! ```
+//!
+//! This is a port of `glycoflow/tree.py` and `glycoflow/tree_deploy.py`; `docs/TREE.md` describes the file formats and the
+//! parity tests.
+
+#![allow(clippy::needless_range_loop, clippy::excessive_precision)]
+
+pub mod draw;
+pub mod flank;
+pub mod geom;
+pub mod hydrogens;
+pub mod meta;
+mod net;
+mod nn;
+mod place;
+pub mod relax;
+pub mod tables;
+
+use crate::builder::BuiltGlycan;
+use crate::error::{Error, Result};
+use crate::geometry::P3;
+use crate::topology::Glycan;
+
+pub use flank::{FlankInfo, FlankPlan, FlankTable, LinkReport, FLANK_TABLE_FILE};
+pub use meta::{TreeConfig, TreeConstants, TreeMeta};
+pub use net::Encoded;
+pub use place::Record;
+pub use tables::{TreeTables, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS};
+
+use net::TreeNet;
+use place::{place, Driver, Geometry};
+
+/// Conformers evaluated together (one batch through every matrix product) are at most this many, and at least `MIN_CHUNK`
+/// unless the run is smaller. A batch amortises the weights, which come from main memory once per batch (the network is
+/// 128 MB): 16 conformers at a time cost about 1.6 times what 128 do. The result does not depend on the partition.
+const MAX_CHUNK: usize = 128;
+const MIN_CHUNK: usize = 8;
+/// Memory the keys and values of the placed sugars may take per batch (bytes).
+const CACHE_BUDGET: usize = 64 << 20;
+
+/// What to return and which slice of the ensemble.
+#[derive(Clone, Debug)]
+pub struct TreeOptions {
+    /// relax the heavy atoms: restraints on the local distances, every heavy pair three or more bonds apart pushed to a
+    /// van der Waals overlap the validity check accepts (see [`relax`])
+    pub polish: bool,
+    /// relaxation steps; 0 uses the model's setting (300)
+    pub polish_steps: usize,
+    /// return the polar hydrogens too, each re-placed from its parent's local frame so that no X-H bond changes
+    pub hydrogens: bool,
+    /// the slice `start .. start + count` of the `n` conformers of the run (several workers may each take a slice of the
+    /// same seeded ensemble); `count == 0` means every conformer from `start` on
+    pub start: usize,
+    pub count: usize,
+}
+
+impl Default for TreeOptions {
+    fn default() -> Self {
+        Self {
+            polish: true,
+            polish_steps: 0,
+            hydrogens: false,
+            start: 0,
+            count: 0,
+        }
+    }
+}
+
+/// A sampled slice of an ensemble.
+#[derive(Clone, Debug)]
+pub struct TreeEnsemble {
+    /// index of the first conformer and how many there are
+    pub start: usize,
+    pub count: usize,
+    /// the atoms of the built structure each conformer holds coordinates for (heavy atoms, or every atom with hydrogens)
+    pub atoms: Vec<usize>,
+    /// `count * atoms.len()` coordinates, conformer after conformer
+    pub coords: Vec<P3>,
+    /// slot values of the unrelaxed conformers, `count * R * V` (see [`TreeTables`])
+    pub values: Vec<f32>,
+    pub n_sugars: usize,
+    pub n_slots: usize,
+}
+
+impl TreeEnsemble {
+    /// Coordinates of conformer `i` of the slice.
+    pub fn conformer(&self, i: usize) -> &[P3] {
+        let n = self.atoms.len();
+        &self.coords[i * n..(i + 1) * n]
+    }
+}
+
+/// A glycan prepared for sampling: tables, template and the encoder's output, shared by all its conformers.
+pub struct TreeGlycan {
+    pub glycan: Glycan,
+    pub tables: TreeTables,
+    pub tokens: Vec<[u32; 5]>,
+    /// the rigid template (centred, f32); with a flanking-angle table, the template after the table
+    pub template: Vec<P3>,
+    /// what the flanking-angle table did to this glycan: `None` for a model without a table (or a glycan prepared without it)
+    pub flank: Option<FlankApplied>,
+    pub enc: Encoded,
+    /// `query_in(s)` of every sugar [R, dim]
+    pub(crate) q0: Vec<f32>,
+    /// slot values of the template [R*V]
+    pub template_vals: Vec<f32>,
+    /// heavy-atom indices
+    pub heavy: Vec<usize>,
+    pub pairs: relax::RelaxPairs,
+    pub h_frames: Vec<hydrogens::HFrame>,
+}
+
+/// The flanking-angle table applied to one glycan's template.
+#[derive(Clone, Debug)]
+pub struct FlankApplied {
+    /// one row per glycosidic linkage: the level of the table that gave its angles, and its context
+    pub links: Vec<LinkReport>,
+    /// the template before the table (centred, f32)
+    pub plain_template: Vec<P3>,
+}
+
+impl FlankApplied {
+    /// Linkages whose angles the table set (the others kept the template's).
+    pub fn n_set(&self) -> usize {
+        self.links.iter().filter(|l| l.level.is_some()).count()
+    }
+}
+
+/// A GlycoFlow-Tree model: weights and `glycoflow.json`, and optionally the flanking-angle table of the template.
+pub struct TreeModel {
+    net: TreeNet,
+    meta: TreeMeta,
+    flank: Option<FlankTable>,
+}
+
+impl TreeModel {
+    /// Load from `glycoflow.safetensors` bytes (PyTorch parameter names; F32, F16 or BF16) and the text of `glycoflow.json`.
+    pub fn load(weights: &[u8], meta_json: &str) -> Result<Self> {
+        let meta = TreeMeta::from_json_str(meta_json)?;
+        let net = TreeNet::load(weights, &meta.config, &meta.constants)?;
+        Ok(Self {
+            net,
+            meta,
+            flank: None,
+        })
+    }
+
+    /// [`TreeModel::load`] with the text of the model directory's `flank_table.json` (`None`: no table, the plain template,
+    /// as before). The table is applied to every glycan's template in [`TreeModel::prepare`].
+    pub fn load_with_flank(
+        weights: &[u8],
+        meta_json: &str,
+        flank_json: Option<&str>,
+    ) -> Result<Self> {
+        let mut m = Self::load(weights, meta_json)?;
+        if let Some(text) = flank_json {
+            m.flank = Some(FlankTable::from_json_str(text)?);
+        }
+        Ok(m)
+    }
+
+    /// Use `table` (or none) for the templates of the glycans prepared from now on.
+    pub fn set_flank_table(&mut self, table: Option<FlankTable>) {
+        self.flank = table;
+    }
+
+    /// The flanking-angle table of the template, if the model has one.
+    pub fn flank_table(&self) -> Option<&FlankTable> {
+        self.flank.as_ref()
+    }
+
+    /// What the model is, for an engine's info call: its size and whether the flanking-angle table is in use.
+    pub fn info(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "tree",
+            "parameters": self.n_parameters(),
+            "flank_table": self.flank.as_ref().map(|t| t.info()),
+        })
+    }
+
+    pub fn meta(&self) -> &TreeMeta {
+        &self.meta
+    }
+
+    /// Parameters held (f32 count).
+    pub fn n_parameters(&self) -> usize {
+        self.net.n_parameters()
+    }
+
+    /// Tables, template and the topology encoder's output of a built glycan. The template has the flanking angles of the
+    /// model's table, if it has one.
+    pub fn prepare(&self, built: &BuiltGlycan) -> Result<TreeGlycan> {
+        self.prepare_with(built, self.flank.is_some())
+    }
+
+    /// [`TreeModel::prepare`], choosing whether the flanking-angle table is applied (`false`: the plain template, whatever
+    /// the model holds; `true` needs a table).
+    pub fn prepare_with(&self, built: &BuiltGlycan, use_flank: bool) -> Result<TreeGlycan> {
+        let glycan = Glycan::from_builds(std::slice::from_ref(built))?;
+        let vocab = &self.meta.vocab;
+        let tables = TreeTables::new(&glycan, vocab)?;
+        let tokens = glycan.tokens(vocab);
+        let mut template = glycan.templates[0].clone();
+        let flank = match (&self.flank, use_flank) {
+            (Some(table), true) => {
+                let plan = FlankPlan::new(&glycan, &tables, table)?;
+                let plain_template = template.clone();
+                template = plan.apply_f32(&tables, &plain_template);
+                Some(FlankApplied {
+                    links: plan.report().to_vec(),
+                    plain_template,
+                })
+            }
+            (None, true) => {
+                return Err(Error::Invalid(
+                    "this model has no flanking-angle table (load it with load_with_flank)".into(),
+                ))
+            }
+            _ => None,
+        };
+        let t = &tables;
+        let enc = self.net.encode(
+            &tokens,
+            &t.sug,
+            &t.depth,
+            &t.nchild,
+            &t.link_tok,
+            &t.sdist,
+            &t.rel,
+            &t.slot_type,
+            &t.slot_tok,
+            t.n_slots,
+        );
+        let ds = self.meta.config.dim;
+        let q0 = {
+            let n = self.net.query_in_ln.apply(&enc.s, t.n_sugars);
+            self.net.query_in.apply(&n, t.n_sugars)
+        };
+        debug_assert_eq!(q0.len(), t.n_sugars * ds);
+        let template_vals = geom::slot_values(t, &self.meta.constants, &template);
+        let heavy: Vec<usize> = (0..glycan.n_atoms())
+            .filter(|&a| glycan.elements[a] != "H")
+            .collect();
+        let pairs = relax::RelaxPairs::new(
+            &glycan.topology,
+            &glycan.res_ids,
+            &glycan.elements,
+            &heavy,
+            &self.meta.polish,
+        );
+        let h_frames = hydrogens::hydrogen_frames(&glycan.elements, &glycan.bonds);
+        Ok(TreeGlycan {
+            glycan,
+            tables,
+            tokens,
+            template,
+            flank,
+            enc,
+            q0,
+            template_vals,
+            heavy,
+            pairs,
+            h_frames,
+        })
+    }
+
+    /// `n` conformers of a built glycan (`opts.start`/`opts.count` select a slice of them): the whole path from a
+    /// sequence to coordinates. Conformer `i` is drawn from its own random stream (`seed`, `i`), so the result does not
+    /// depend on how the ensemble is split over calls or workers.
+    pub fn sample(
+        &self,
+        built: &BuiltGlycan,
+        n: usize,
+        seed: u64,
+        opts: &TreeOptions,
+    ) -> Result<TreeEnsemble> {
+        let g = self.prepare(built)?;
+        self.sample_prepared(&g, n, seed, opts)
+    }
+
+    /// [`TreeModel::sample`] for a glycan already prepared with [`TreeModel::prepare`].
+    pub fn sample_prepared(
+        &self,
+        g: &TreeGlycan,
+        n: usize,
+        seed: u64,
+        opts: &TreeOptions,
+    ) -> Result<TreeEnsemble> {
+        let count = if opts.count == 0 {
+            n.saturating_sub(opts.start)
+        } else {
+            opts.count
+        };
+        if count == 0 || opts.start + count > n {
+            return Err(Error::Invalid(format!(
+                "sample range {}..{} is outside a run of {n}",
+                opts.start,
+                opts.start + count
+            )));
+        }
+        let chunk = self.chunk_size(g, count);
+        let starts: Vec<usize> = (opts.start..opts.start + count).step_by(chunk).collect();
+        let run = |s: &usize| -> Vec<Row> {
+            let m = chunk.min(opts.start + count - s);
+            self.chunk(g, seed, *s, m, opts)
+        };
+        #[cfg(feature = "parallel")]
+        let parts: Vec<Vec<Row>> = {
+            use rayon::prelude::*;
+            starts.par_iter().map(run).collect()
+        };
+        #[cfg(not(feature = "parallel"))]
+        let parts: Vec<Vec<Row>> = starts.iter().map(run).collect();
+        let atoms: Vec<usize> = if opts.hydrogens {
+            (0..g.glycan.n_atoms()).collect()
+        } else {
+            g.heavy.clone()
+        };
+        let mut coords = Vec::with_capacity(count * atoms.len());
+        let mut values = Vec::with_capacity(count * g.tables.n_sugars * g.tables.n_slots);
+        for row in parts.into_iter().flatten() {
+            coords.extend(row.coords);
+            values.extend(row.values);
+        }
+        Ok(TreeEnsemble {
+            start: opts.start,
+            count,
+            atoms,
+            coords,
+            values,
+            n_sugars: g.tables.n_sugars,
+            n_slots: g.tables.n_slots,
+        })
+    }
+
+    /// Conformers per batch: the run is split over the threads that will work on it, in batches of 16 to 64, fewer when
+    /// the glycan is so large that the keys and values of a batch would take too much memory.
+    fn chunk_size(&self, g: &TreeGlycan, count: usize) -> usize {
+        #[cfg(feature = "parallel")]
+        let threads = rayon::current_num_threads().max(1);
+        #[cfg(not(feature = "parallel"))]
+        let threads = 1;
+        let cfg = &self.meta.config;
+        let per_conformer = 4 * cfg.dec_depth * (g.tables.n_sugars + 1) * cfg.dim * 4;
+        let by_memory = (CACHE_BUDGET / per_conformer.max(1)).max(1);
+        count
+            .div_ceil(threads)
+            .clamp(MIN_CHUNK, MAX_CHUNK)
+            .min(by_memory)
+    }
+
+    /// Conformers `first .. first + m` of the run, as rows.
+    fn chunk(
+        &self,
+        g: &TreeGlycan,
+        seed: u64,
+        first: usize,
+        m: usize,
+        opts: &TreeOptions,
+    ) -> Vec<Row> {
+        let t = &g.tables;
+        let (r, nv, n) = (t.n_sugars, t.n_slots, t.n_atoms);
+        let mut rngs: Vec<_> = (0..m)
+            .map(|i| draw::conformer_stream(seed, (first + i) as u64))
+            .collect();
+        let mut xs = Vec::new();
+        let vals = place(
+            &self.net,
+            g,
+            &t.order,
+            m,
+            Geometry::Rebuilt,
+            Driver::Sample(&mut rngs),
+            None,
+            Some(&mut xs),
+        );
+        let steps = if opts.polish_steps == 0 {
+            self.meta.polish.steps
+        } else {
+            opts.polish_steps
+        };
+        (0..m)
+            .map(|i| {
+                let x = &xs[i * n..(i + 1) * n];
+                let mut y: Vec<P3> = x.to_vec();
+                if opts.polish {
+                    let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
+                    relax::relax(&g.pairs, &mut h, steps, &self.meta.polish);
+                    for (k, &a) in g.heavy.iter().enumerate() {
+                        y[a] = h[k];
+                    }
+                }
+                let coords = if opts.hydrogens {
+                    hydrogens::place_hydrogens(x, &mut y, &g.h_frames);
+                    y
+                } else {
+                    g.heavy.iter().map(|&a| y[a]).collect()
+                };
+                Row {
+                    coords,
+                    values: vals[i * r * nv..(i + 1) * r * nv].to_vec(),
+                }
+            })
+            .collect()
+    }
+
+    // -- hooks for the parity tests and for tools -------------------------------------------------------------------
+
+    /// Mixture parameters of a teacher-forced pass: the geometry `x` [B*N] and the slot values `vals` [B*R*V] are given,
+    /// the sugars are visited in `order`. The record holds the logits of the head each slot's kind uses.
+    pub fn forward_given(&self, g: &TreeGlycan, order: &[usize], x: &[P3], vals: &[f32]) -> Record {
+        let t = &g.tables;
+        let b = x.len() / t.n_atoms;
+        let mut rec = self.new_record(g, b);
+        place(
+            &self.net,
+            g,
+            order,
+            b,
+            Geometry::Fixed(x),
+            Driver::Given(vals),
+            Some(&mut rec),
+            None,
+        );
+        rec
+    }
+
+    /// Replay a run: the values are given, the coordinates rebuilt as in sampling. Returns the record and the final
+    /// coordinates [B*N].
+    pub fn replay(&self, g: &TreeGlycan, order: &[usize], vals: &[f32]) -> (Record, Vec<P3>) {
+        let t = &g.tables;
+        let b = vals.len() / (t.n_sugars * t.n_slots);
+        let mut rec = self.new_record(g, b);
+        let mut x = Vec::new();
+        place(
+            &self.net,
+            g,
+            order,
+            b,
+            Geometry::Rebuilt,
+            Driver::Given(vals),
+            Some(&mut rec),
+            Some(&mut x),
+        );
+        (rec, x)
+    }
+
+    fn new_record(&self, g: &TreeGlycan, b: usize) -> Record {
+        let t = &g.tables;
+        let m = self.meta.config.mixtures;
+        Record {
+            circ: vec![0.0; b * t.n_sugars * t.n_slots * 4 * m],
+            real: vec![0.0; b * t.n_sugars * t.n_slots * 3 * m],
+        }
+    }
+
+    /// Slot values [R*V] of one conformer (`tree.slot_values`).
+    pub fn slot_values(&self, g: &TreeGlycan, x: &[P3]) -> Vec<f32> {
+        geom::slot_values(&g.tables, &self.meta.constants, x)
+    }
+
+    /// The template with the given slot values (`tree.rebuild`).
+    pub fn rebuild(&self, g: &TreeGlycan, vals: &[f32]) -> Vec<P3> {
+        geom::rebuild(&g.tables, &self.meta.constants, &g.template, vals)
+    }
+
+    /// Pair features of the sugars of one conformer [R*R*52] (`tree.geo_features`).
+    pub fn geo_features(&self, g: &TreeGlycan, x: &[P3]) -> Vec<f32> {
+        geom::geo_features(&g.tables, &self.meta.constants, x)
+    }
+
+    /// Relax the heavy atoms of one conformer in place (`x` holds every atom).
+    pub fn relax(&self, g: &TreeGlycan, x: &mut [P3], steps: usize) {
+        let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
+        relax::relax(&g.pairs, &mut h, steps, &self.meta.polish);
+        for (k, &a) in g.heavy.iter().enumerate() {
+            x[a] = h[k];
+        }
+    }
+}
+
+struct Row {
+    coords: Vec<P3>,
+    values: Vec<f32>,
+}
