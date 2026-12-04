@@ -2397,9 +2397,9 @@ fn fit_site(
                 "tie_break": keep_fit && model > deposit,
             });
         }
-        // step 6 does not hand a site to a deposit whose own link is off the model's tolerance when
-        // the fit before step 6 would have been kept (the map holds the glycan where the link
-        // bends, and the deposit bends it more): that fit is the model, its link flagged
+        // step 6 does not hand a site to a deposit with a chemistry error of its own (its link off
+        // the model's tolerance, a ring, an N-acetyl group or an anomer the floor weighs) when the fit
+        // before step 6 would have been kept: that fit is the model, its link flagged
         let deposit_link_off = anchor
             .and_then(|a| {
                 let carbon = anomeric_carbon(deposit_tokens.get("r").map_or("", String::as_str));
@@ -2416,7 +2416,7 @@ fn fit_site(
             })
             .is_some();
         if floor_record["kept"] == "deposit"
-            && deposit_link_off
+            && (deposit_link_off || !deposit_chemistry.is_empty())
             && !n_linked
             && let (Some(before), Some(deposit)) =
                 (before_held.take(), objective(&comparison["deposit"]))
@@ -2452,7 +2452,7 @@ fn fit_site(
                     }
                     held_polish["kept"] = json!(false);
                     held_polish["reverted"] = json!(
-                        "the deposit floor kept the deposit, whose link is off too, over the held fit; the fit before is kept"
+                        "the deposit floor kept the deposit, which has a chemistry error of its own, over the held fit; the fit before is kept"
                     );
                     floor_record = json!({
                         "margin": m2 - deposit, "tolerance": tolerance,
