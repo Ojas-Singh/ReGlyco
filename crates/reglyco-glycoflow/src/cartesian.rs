@@ -84,6 +84,82 @@ pub struct Restraints {
     pub rings: usize,
     /// attachment angle: |A1 - C1| held at the linkage geometry (A1 = CG for Asn, CB for Ser/Thr)
     pub attachment: (usize, V3, f64, f64),
+    /// the link bond and the angle at the link atom held as such ([`RestraintOptions::link`])
+    pub link: Option<LinkTerm>,
+}
+
+/// The bond from the link atom to C1 and the angle A1-link-C1 held directly, beside the A1-C1
+/// distance of [`Restraints::attachment`]. That distance stands for the angle only near the ideal
+/// one: it is longest, and flat, where A1, the link atom and C1 are in line, so a stiff link torsion
+/// (`ProblemOptions::amide_sd_deg`) can push C1 onto that line, where the torsion has no value and
+/// costs nothing, and the bond shortens to the placeholder's. Off by default.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct LinkRestraint {
+    /// standard deviation of the link bond (A)
+    pub sd_bond: f64,
+    /// standard deviation of the angle at the link atom (degrees)
+    pub sd_angle: f64,
+    /// largest deviation of the bond (A) and of the angle (degrees) a level of the data-weighted
+    /// refinement may leave ([`refine_weighted_up`])
+    pub max_bond: f64,
+    pub max_angle: f64,
+}
+
+/// [`LinkRestraint`] on the atoms of a problem: C1 (index), A1 and the link atom (fixed), the
+/// targets (A, radians), their weights and the largest deviations (A, radians).
+#[derive(Debug, Clone, Copy)]
+pub struct LinkTerm {
+    pub c1: usize,
+    pub a1: V3,
+    pub at: V3,
+    pub bond: f64,
+    pub angle: f64,
+    pub w_bond: f64,
+    pub w_angle: f64,
+    pub max_bond: f64,
+    pub max_angle: f64,
+}
+
+impl LinkTerm {
+    /// The link bond (A) and the angle at the link atom (radians) of `x`.
+    pub fn measure(&self, x: &[V3]) -> (f64, f64) {
+        let (u, v) = (sub(self.a1, self.at), sub(x[self.c1], self.at));
+        (norm(v), norm(cross(u, v)).atan2(dot(u, v)))
+    }
+
+    /// Whether `x` keeps the link within the largest deviations.
+    pub fn holds(&self, x: &[V3]) -> bool {
+        let (bond, angle) = self.measure(x);
+        (bond - self.bond).abs() <= self.max_bond && (angle - self.angle).abs() <= self.max_angle
+    }
+
+    fn energy(&self, x: &[V3], g: Option<&mut [V3]>) -> f64 {
+        let (u, v) = (sub(self.a1, self.at), sub(x[self.c1], self.at));
+        let (d, angle) = self.measure(x);
+        let e = 0.5 * self.w_bond * (d - self.bond).powi(2)
+            + 0.5 * self.w_angle * (angle - self.angle).powi(2);
+        if let Some(g) = g {
+            axpy(
+                &mut g[self.c1],
+                self.w_bond * (d - self.bond) / d.max(1e-12),
+                v,
+            );
+            // d angle / d C1 = -p / |v|, with p the unit vector of u normal to v (towards A1):
+            // no direction at all when the three atoms are in line
+            let (uu, vu) = (norm(u).max(1e-12), d.max(1e-12));
+            let c = dot(u, v) / (uu * vu);
+            let p = [0, 1, 2].map(|k| u[k] / uu - c * v[k] / vu);
+            let s = norm(p);
+            if s > 1e-9 {
+                axpy(
+                    &mut g[self.c1],
+                    -self.w_angle * (angle - self.angle) / (vu * s),
+                    p,
+                );
+            }
+        }
+        e
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -95,6 +171,10 @@ pub struct RestraintOptions {
     pub sd_ring: f64,
     /// amide torsions (degrees)
     pub sd_amide: f64,
+    /// the link bond and the angle at the link atom held as such ([`LinkRestraint`]); None (the
+    /// default): only the A1-C1 distance holds the attachment
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkRestraint>,
 }
 
 impl Default for RestraintOptions {
@@ -105,6 +185,7 @@ impl Default for RestraintOptions {
             sd_volume: 0.2,
             sd_ring: 15.0,
             sd_amide: 5.0,
+            link: None,
         }
     }
 }
@@ -166,6 +247,7 @@ impl Restraints {
             w_volume: 1.0 / options.sd_volume.powi(2),
             torsions,
             attachment: (problem.c1, [0.0; 3], 0.0, 0.0),
+            link: None,
         }
     }
 
@@ -185,8 +267,20 @@ impl Restraints {
         let d_att = (b0 * b0 + problem.bond * problem.bond
             - 2.0 * b0 * problem.bond * problem.angle.cos())
         .sqrt();
+        let link = options.link.map(|l| LinkTerm {
+            c1: problem.c1,
+            a1,
+            at: link,
+            bond: problem.bond,
+            angle: problem.angle,
+            w_bond: 1.0 / l.sd_bond.powi(2),
+            w_angle: 1.0 / l.sd_angle.to_radians().powi(2),
+            max_bond: l.max_bond,
+            max_angle: l.max_angle.to_radians(),
+        });
         Self {
             attachment: (problem.c1, a1, d_att, 1.0 / options.sd_angle.powi(2)),
+            link,
             ..Self::internal(problem, reference, &problem.templates[template], options)
         }
     }
@@ -291,6 +385,9 @@ impl Restraints {
         e += 0.5 * w * (d - d0).powi(2);
         if let Some(g) = g.as_deref_mut() {
             axpy(&mut g[c1], w * (d - d0) / d.max(1e-12), v);
+        }
+        if let Some(link) = &self.link {
+            e += link.energy(x, g.as_deref_mut());
         }
         for &(i, j, d0, w, _) in &self.pairs {
             let v = sub(x[i], x[j]);
@@ -690,7 +787,8 @@ impl DataWeight {
 /// Refine `x0` with the map weighted up (`DataWeight`) on the atoms of `weighted`, by
 /// continuation over rising weights. The weight is for the atoms the map supports: where it
 /// shows nothing, a weighted map is noise to fit, and those atoms stay with the priors.
-/// Returns the model of the largest weight that keeps the geometry targets, clears its contacts
+/// Returns the model of the largest weight that keeps the geometry targets (and the link, with a
+/// [`RestraintOptions::link`]), clears its contacts
 /// (`contact_tolerance`, as the fit asks of its selected basin; a start that does not clear them
 /// must not get deeper into them) and explains the map at least as well as `x0`, with that
 /// weight; `None` when no weight does.
@@ -733,6 +831,7 @@ pub fn refine_weighted_up(
         if fit.bond_rmsd > weight.bond_rmsd
             || fit.one_three_rmsd > weight.one_three_rmsd
             || r.ring_rmsd(&fit.x) > weight.ring_rmsd
+            || r.link.is_some_and(|l| !l.holds(&fit.x))
         {
             break;
         }
@@ -774,6 +873,99 @@ pub fn cartesian_refine_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CG, ND2 and the link term of an Asn link with C1 as atom 0.
+    fn link_term() -> LinkTerm {
+        let l = link_term_options();
+        LinkTerm {
+            c1: 0,
+            a1: [-0.664, 1.150, 0.0],
+            at: [0.0, 0.0, 0.0],
+            bond: 1.45,
+            angle: 123f64.to_radians(),
+            w_bond: 1.0 / l.sd_bond.powi(2),
+            w_angle: 1.0 / l.sd_angle.to_radians().powi(2),
+            max_bond: l.max_bond,
+            max_angle: l.max_angle.to_radians(),
+        }
+    }
+
+    /// C1 at `bond` from ND2 and `angle` (degrees) from CG, in the plane z = `z`.
+    fn c1_at(t: &LinkTerm, bond: f64, angle: f64, z: f64) -> V3 {
+        let u = sub(t.a1, t.at);
+        let theta = u[1].atan2(u[0]) - angle.to_radians();
+        let r = (bond * bond - z * z).sqrt();
+        [r * theta.cos(), r * theta.sin(), z]
+    }
+
+    #[test]
+    fn link_term_measures_and_its_gradient_matches_finite_differences() {
+        let t = link_term();
+        let x = [c1_at(&t, 1.45, 123.0, 0.0)];
+        let (bond, angle) = t.measure(&x);
+        assert!((bond - 1.45).abs() < 1e-9 && (angle.to_degrees() - 123.0).abs() < 1e-9);
+        assert!(t.energy(&x, None).abs() < 1e-12 && t.holds(&x));
+        // off its targets, and almost in line with CG and ND2
+        for x in [
+            [c1_at(&t, 1.39, 140.0, 0.3)],
+            [c1_at(&t, 1.36, 179.0, 0.01)],
+        ] {
+            assert!(!t.holds(&x));
+            let mut g = vec![[0.0; 3]; 1];
+            t.energy(&x, Some(&mut g));
+            let h = 1e-6;
+            for k in 0..3 {
+                let (mut up, mut dn) = (x, x);
+                up[0][k] += h;
+                dn[0][k] -= h;
+                let fd = (t.energy(&up, None) - t.energy(&dn, None)) / (2.0 * h);
+                assert!(
+                    (fd - g[0][k]).abs() < 1e-4 * fd.abs().max(1.0),
+                    "axis {k}: fd {fd} analytic {}",
+                    g[0][k]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_link_angle_costs_in_line_what_the_one_three_distance_does_not() {
+        // the A1-C1 distance of `Restraints::attachment` (sd_angle 0.04 A) against the angle held
+        // as such: with C1 in line with CG and ND2 the distance restraint costs little and pulls
+        // C1 nowhere, the link term costs as much as a cis link torsion at 2 deg and pulls it off
+        let t = link_term();
+        let b0 = norm(sub(t.a1, t.at));
+        let d_att = (b0 * b0 + 1.45 * 1.45 - 2.0 * b0 * 1.45 * t.angle.cos()).sqrt();
+        let one_three = |x: V3| 0.5 / 0.04f64.powi(2) * (norm(sub(x, t.a1)) - d_att).powi(2);
+        let line = c1_at(&t, 1.39, 179.9, 0.0);
+        let cis = 2.0 / 2f64.to_radians().powi(2);
+        assert!(one_three(line) < 0.03 * cis);
+        assert!(t.energy(&[line], None) > 0.2 * cis);
+        let mut g = vec![[0.0; 3]; 1];
+        t.energy(&[line], Some(&mut g));
+        let step = [0, 1, 2].map(|k| line[k] - 1e-5 * g[0][k]);
+        assert!(t.measure(&[step]).1 < t.measure(&[line]).1);
+    }
+
+    #[test]
+    fn restraint_options_serialize_as_before_without_a_link() {
+        let text = serde_json::to_string(&RestraintOptions::default()).unwrap();
+        assert!(!text.contains("link"));
+        let with = RestraintOptions {
+            link: Some(link_term_options()),
+            ..RestraintOptions::default()
+        };
+        assert!(serde_json::to_string(&with).unwrap().contains("\"link\""));
+    }
+
+    fn link_term_options() -> LinkRestraint {
+        LinkRestraint {
+            sd_bond: 0.02,
+            sd_angle: 2.0,
+            max_bond: 0.05,
+            max_angle: 6.0,
+        }
+    }
 
     #[test]
     fn dihedral_gradient_matches_finite_differences() {
