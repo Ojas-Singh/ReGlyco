@@ -977,6 +977,15 @@ fn chemistry_errors(
 /// log-likelihood is the likelihood-ratio bound for one parameter at p = 0.05 (3.84 / 2).
 const FLOOR_TOLERANCE: f64 = 2.0;
 
+/// Resolution limits (A) of the anomer test by method, and the largest deposited glycan (residues)
+/// it decides for: beyond them the label stays (the test's numbers are recorded all the same). In
+/// the run covalent-2 without them, the map chose the other anomer at 6R0X E:73 (3.13 A, against
+/// the alpha of a mucin GalNAc) and 1L3W A:316 (3.08 A), and at 21XK A:1 (37 residues) the two
+/// fits differed by 297 log-likelihood units, a difference of two searches.
+const ANOMER_MAX_RES_XRAY: f64 = 3.0;
+const ANOMER_MAX_RES_EM: f64 = 3.5;
+const ANOMER_MAX_RESIDUES: usize = 4;
+
 /// Refit one site; the summary line, and the files written under `dir`. With `rescore`, that
 /// final model takes the place of the fits (steps 2 to 5), and the files are its own.
 #[allow(clippy::too_many_arguments)]
@@ -1242,12 +1251,38 @@ fn fit_site(
             )?;
             let terms = |f: &(SiteFit, Assessed)| f.0.outcome.basins[f.0.outcome.best].terms;
             let (l, o) = (terms(&label), terms(&other));
-            let geometry = o.loglik > l.loglik + tolerance && o.total < l.total;
+            let prefers = o.loglik > l.loglik + tolerance && o.total < l.total;
+            // the map decides only where it can (a resolution limit per method), and only for a
+            // glycan small enough that the two fits differ by the anomer and not by two searches
+            // of a large tree (PDBWIDE_ANOMER_MAX_RES_XRAY / _EM, PDBWIDE_ANOMER_MAX_RESIDUES)
+            let max_res = if method == "cryo-EM" {
+                number("PDBWIDE_ANOMER_MAX_RES_EM").unwrap_or(ANOMER_MAX_RES_EM)
+            } else {
+                number("PDBWIDE_ANOMER_MAX_RES_XRAY").unwrap_or(ANOMER_MAX_RES_XRAY)
+            };
+            let max_residues =
+                number("PDBWIDE_ANOMER_MAX_RESIDUES").map_or(ANOMER_MAX_RESIDUES, |v| v as usize);
+            let resolution = label.0.resolution;
+            let residues = deposited.residues.len();
+            let gate = if resolution > max_res {
+                Some(format!(
+                    "resolution {resolution:.2} A, beyond the {max_res} A to which the test decides"
+                ))
+            } else if residues > max_residues {
+                Some(format!(
+                    "{residues} residues: the two fits are two searches of the whole glycan, not the anomer alone"
+                ))
+            } else {
+                None
+            };
+            let geometry = prefers && gate.is_none();
             anomer_test = json!({
                 "paths": mismatched, "label": corrected.sequence, "geometry": other_tree.sequence,
                 "loglik_label": l.loglik, "loglik_geometry": o.loglik,
                 "objective_label": l.total, "objective_geometry": o.total,
                 "tolerance": tolerance,
+                "map_prefers": if prefers { "geometry" } else { "label" },
+                "gate": gate,
                 "chosen": if geometry { "geometry" } else { "label" },
             });
             if geometry {
