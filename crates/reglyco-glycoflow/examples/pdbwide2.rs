@@ -930,6 +930,16 @@ fn fit_site(
     let mut options = WorkflowOptions::with_preset(preset);
     options.fit.seed = seed;
     options.prior.cache = Some(priors.clone());
+    // PDBWIDE_BATCH_MB: a cap (MB) on the network activations of one batch of conformers, so a large
+    // glycan is sampled in smaller batches (the result is the same up to the order of summation;
+    // without a cap the prior of a 37-residue O-glycan took about 45 GB of the GB10's shared memory)
+    if let Some(mb) = std::env::var("PDBWIDE_BATCH_MB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|mb| *mb > 0.0)
+    {
+        options.problem.batch_memory_mb = Some(mb);
+    }
     // a chair set where the deposit has a boat is held between its neighbours: with the wider default
     // the ring settles half-way, twisted, so the rings are held to their chair more tightly here
     options.fit.restraints.sd_ring = 5.0;
