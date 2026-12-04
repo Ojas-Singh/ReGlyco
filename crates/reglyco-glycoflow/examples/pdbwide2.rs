@@ -904,6 +904,12 @@ fn recipe() -> String {
 /// of the anchor (O-links 1.30 to 1.54 A from the 1st to the 99th percentile of 2,163 sites).
 const LINK_BOND_TOLERANCE: f64 = 0.25;
 const LINK_ANGLE_TOLERANCE: f64 = 25.0;
+/// The model's own link is held tighter: an angle further than this (degrees) from the anchor's
+/// value is refined with the link held (step 6) and flagged when it stays so; the deposit's errors
+/// and the chemistry the deposit floor weighs keep [`LINK_ANGLE_TOLERANCE`]. The half-width of the
+/// Asn check (`ASN_LINK_ANGLE`, 108-138 deg about 123). `PDBWIDE_MODEL_LINK_ANGLE` sets it (25: as
+/// covalent-2).
+const MODEL_LINK_ANGLE_TOLERANCE: f64 = 15.0;
 /// C1 further than this (degrees) from the plane of a planar link (the Trp indole) is a link error,
 /// as in the deposit checks (GlycoFlow `deposition.PLANE_LIMIT`).
 const PLANE_TOLERANCE: f64 = 30.0;
@@ -917,6 +923,25 @@ fn link_error(
     bond: Option<f64>,
     angle: Option<f64>,
 ) -> Option<(&'static str, f64)> {
+    link_error_within(anchor, psi, bond, angle, LINK_ANGLE_TOLERANCE)
+}
+
+/// The angle tolerance of the model's own link ([`MODEL_LINK_ANGLE_TOLERANCE`]).
+fn model_angle_tolerance() -> f64 {
+    std::env::var("PDBWIDE_MODEL_LINK_ANGLE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(MODEL_LINK_ANGLE_TOLERANCE)
+}
+
+/// [`link_error`] with the angle tolerance `angle_tolerance` (degrees).
+fn link_error_within(
+    anchor: &reglyco_glycoflow::anchor::Anchor,
+    psi: f64,
+    bond: Option<f64>,
+    angle: Option<f64>,
+    angle_tolerance: f64,
+) -> Option<(&'static str, f64)> {
     if let Some(off) = off_plane(anchor, psi).filter(|off| *off > PLANE_TOLERANCE) {
         return Some(("plane", off));
     }
@@ -924,7 +949,7 @@ fn link_error(
         return Some(("bond", b));
     }
     angle
-        .filter(|a| (a - anchor.angle).abs() > LINK_ANGLE_TOLERANCE)
+        .filter(|a| (a - anchor.angle).abs() > angle_tolerance)
         .map(|a| ("angle", a))
 }
 
@@ -971,6 +996,11 @@ fn anomeric_carbon(token: &str) -> &'static str {
 /// What is wrong with the link of a placed glycan at an anchor other than Asn ([`link_error`]),
 /// measured on the coordinates `x` of the fit's problem.
 fn model_link_error(fit: &SiteFit, x: &[V3]) -> Option<(&'static str, f64)> {
+    model_link_error_within(fit, x, LINK_ANGLE_TOLERANCE)
+}
+
+/// [`model_link_error`] with the angle tolerance `angle_tolerance` (degrees).
+fn model_link_error_within(fit: &SiteFit, x: &[V3], angle_tolerance: f64) -> Option<(&'static str, f64)> {
     let anchor = reglyco_glycoflow::anchor::anchor(&fit.site.residue_name)?;
     if anchor.residue == "ASN" {
         return None;
@@ -979,7 +1009,7 @@ fn model_link_error(fit: &SiteFit, x: &[V3]) -> Option<(&'static str, f64)> {
     let [a, b, l] = p.anchor;
     let c1 = x[p.c1];
     let (bond, angle) = link_geometry(Some(b), Some(l), Some(c1));
-    link_error(anchor, dihedral(a, b, l, c1).to_degrees(), bond, angle)
+    link_error_within(anchor, dihedral(a, b, l, c1).to_degrees(), bond, angle, angle_tolerance)
 }
 
 /// The tree paths of the deposited residues whose anomer label the deposit's own geometry
@@ -2128,6 +2158,69 @@ fn fit_site(
             (fit, assessed, sequence) = (k_fit, k_assessed, kept);
         }
     }
+    // 6. at the other anchors: a bond or an angle at the link atom the fits left off the model's
+    // tolerance (`MODEL_LINK_ANGLE_TOLERANCE`, `LINK_BOND_TOLERANCE`): the model refined once more
+    // with the link held (`ASN_LINK`'s weights about the anchor's values), at weight 1, and taken when
+    // its link is then within; still outside, it is flagged below (C1 out of the Trp plane is not
+    // this refinement's to mend). Before the deposit floor, which then weighs the model as taken.
+    let mut held_polish = Value::Null;
+    if !n_linked && rescore.is_none() && number("PDBWIDE_LINK_STEPS").is_none_or(|v| v > 0.0) {
+        let tolerance = model_angle_tolerance();
+        let best = fit.outcome.best;
+        let b = &fit.outcome.basins[best];
+        if let Some((measure, value)) = model_link_error_within(&fit, &b.x, tolerance)
+            .filter(|(m, _)| *m != "plane")
+        {
+            let t = Instant::now();
+            let steps = number("PDBWIDE_LINK_STEPS").map_or(1200, |v| v as usize);
+            let mut restraints = fitter.options.fit.restraints;
+            restraints.link = Some(ASN_LINK);
+            let lr = fitter.options.fit.cartesian_lr;
+            let c = cartesian_refine(&fit.problem, &b.x, b.template, steps, lr, &restraints);
+            let after = model_link_error_within(&fit, &c.x, tolerance);
+            let kept = after.is_none();
+            held_polish = json!({
+                "error": {"measure": measure, "value": value}, "steps": steps, "held": true,
+                "tolerance": tolerance,
+                "loglik_before": b.terms.loglik, "loglik_after": c.terms.loglik,
+                "error_after": after.map(|(m, v)| json!({"measure": m, "value": v})),
+                "kept": kept,
+            });
+            if kept {
+                let p = &fit.problem;
+                let pose = pose_from_atoms(p, |i| Some(c.x[i]), &fit.outcome.basins[best].pose);
+                let basin = &mut fit.outcome.basins[best];
+                basin.pose = pose;
+                basin.x = c.x;
+                basin.terms = c.terms;
+                basin.e_restraint = c.e_restraint;
+                let was = assessed.supported();
+                assessed = assess(&fit, &map, &fitter.options);
+                let now = assessed.supported();
+                let lost: Vec<&String> = was.difference(&now).collect();
+                held_polish["supported_lost"] = json!(lost);
+                let c = compare(&fit, &assessed);
+                for k in [
+                    "fit",
+                    "density_fit",
+                    "rmsd",
+                    "core_rmsd",
+                    "per_residue_rmsd",
+                ] {
+                    comparison[k] = c[k].clone();
+                }
+                comparison["from_deposit"] =
+                    json!(comparison["from_deposit"] == true && c["from_deposit"] == true);
+                stages.push(stage_record(
+                    "link refined with the link held",
+                    &sequence,
+                    &fit,
+                    &assessed,
+                    t.elapsed().as_secs_f64(),
+                ));
+            }
+        }
+    }
     // 6. a link at the asparagine the fits left outside its range (`ASN_LINK_BOND`,
     // `ASN_LINK_ANGLE`): the model refined once more with the link held (`ASN_LINK`), at weight
     // 1, and taken when its link is then within; still outside, it is flagged below
@@ -2427,7 +2520,8 @@ fn fit_site(
                 "fit": measured(measure, psi, bond_f, angle_f),
             }));
         }
-        if let Some((measure, value)) = link_error(anchor, psi, bond_f, angle_f) {
+        let tolerance = model_angle_tolerance();
+        if let Some((measure, value)) = link_error_within(anchor, psi, bond_f, angle_f, tolerance) {
             fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
         }
         // an anomer label the deposit's geometry contradicts: the model's anomer (the label's, or
@@ -2449,6 +2543,10 @@ fn fit_site(
         link = json!({
             "anchor": anchor.residue, "linkage": anchor.linkage, "atoms": anchor.atoms,
             "anomeric": carbon, "ideal": {"bond": anchor.bond, "angle": anchor.angle},
+            // the model's check (the deposit's: LINK_BOND_TOLERANCE, LINK_ANGLE_TOLERANCE)
+            "range": {"bond": [anchor.bond - LINK_BOND_TOLERANCE, anchor.bond + LINK_BOND_TOLERANCE],
+                      "angle": [anchor.angle - tolerance, anchor.angle + tolerance]},
+            "deposit_tolerance": {"bond": LINK_BOND_TOLERANCE, "angle": LINK_ANGLE_TOLERANCE},
             "psi_deposit": psi_d, "psi": psi,
             "bond_deposit": bond_d, "bond": bond_f, "angle_deposit": angle_d, "angle": angle_f,
         });
@@ -2638,7 +2736,12 @@ fn fit_site(
     if !n_linked {
         summary["floor"] = floor_record;
         summary["anomer_test"] = anomer_test;
-        summary["link_polish"] = link_polish;
+        if held_polish.is_null() {
+            summary["link_polish"] = link_polish;
+        } else {
+            summary["link_polish_first"] = link_polish;
+            summary["link_polish"] = held_polish;
+        }
     }
     if link_fix && !asn_link_polish.is_null() {
         summary["link_polish"] = asn_link_polish;
