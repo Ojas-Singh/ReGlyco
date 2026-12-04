@@ -31,10 +31,22 @@
 //! it passes the support test and the density gate; weak: one of the two; unsupported: neither);
 //! added residues are in the model only when the map supports them.
 //!
+//! Sites on the other anchors of the engine (O-linked Ser, Thr, Tyr, Hyp, Hyl; C-mannose on Trp;
+//! S-linked Cys) take steps 2 and 4 only: no N-glycan rule applies to them, no side chain is
+//! rebuilt, and they are not grown (no expression system says what an O-glycan grows to;
+//! `PDBWIDE_GROW_COVALENT=1` grows them along the engine's inference candidates). Their link is
+//! checked for what it can get wrong at that anchor: C1 out of the indole plane at Trp, the bond
+//! or the angle at the link atom elsewhere (`link_error`). And the model never scores below the
+//! deposit (`PDBWIDE_DEPOSIT_FLOOR`, on for these sites, off for N-glycan sites as in the
+//! published run): when the selected fit's objective is above the deposit's on the same map, the
+//! deposited coordinates are the model, with the reason in `deposit_kept`.
+//!
 //! Output: `results.jsonl` (one line per site), and per site `<entry>/<name>.json` (the summary,
 //! the `site_report` of the final fit, every stage) and `<entry>/<name>.pdb` (the glycan alone).
 //!
 //! `PDBWIDE_MIN_FREE_GB=<gb>`: no site starts while the machine has less memory available.
+//!
+//! `PDBWIDE_RECIPE=<label>` labels the rows (default `v2.1`, the published run).
 //!
 //! `PDBWIDE_PRESET=standard|fast-safe` chooses the fit settings (`FitPreset`; default `standard`, the
 //! settings of the published v2 refit, not the library's default); the row records it as `fit_preset`.
@@ -239,16 +251,25 @@ impl<'a> Fitter<'a> {
 
     /// The glycan `sequence` at the atoms of a final model: no search and no refinement.
     fn place(&self, sequence: &str, model: &Final) -> Result<(SiteFit, Assessed), Error> {
+        self.place_atoms(sequence, &model.atoms, model.torsions.as_deref())
+    }
+
+    /// The glycan `sequence` at these atoms (by tree path and GLYCAM name), as [`Self::place`].
+    fn place_atoms(
+        &self,
+        sequence: &str,
+        atoms: &BTreeMap<(String, String), V3>,
+        torsions: Option<&[f64]>,
+    ) -> Result<(SiteFit, Assessed), Error> {
         let input = self.input(None);
         let request = SiteRequest {
             residue: self.residue.clone(),
             sequence: Some(sequence.to_string()),
         };
         let atoms = KnownAtoms {
-            atoms: model.atoms.clone(),
+            atoms: atoms.clone(),
             rigid: BTreeSet::new(),
         };
-        let torsions = model.torsions.as_deref();
         let fit = place_one(&input, &request, self.protein, &atoms, torsions)?;
         let assessed = assess(&fit, self.map, &self.options);
         Ok((fit, assessed))
@@ -423,7 +444,11 @@ impl Final {
     /// pass's record with the final side chain, `scored` what only this pass knows.
     fn summary(&self, mut summary: Value, asn: Value, scored: Value) -> Value {
         let first = &self.first;
-        summary["recipe"] = json!("v2.1");
+        summary["recipe"] = json!(recipe());
+        // the first pass kept the deposit: that stays on record beside what this pass decided
+        if !first["deposit_kept"].is_null() {
+            summary["deposit_kept_first_pass"] = first["deposit_kept"].clone();
+        }
         for k in [
             "added",
             "replaced",
@@ -788,6 +813,80 @@ fn with_side_chain(
 /// The largest weight on the map in the final refinement of a cryo-EM site.
 const CRYO_EM_DATA_WEIGHT: f64 = 32.0;
 
+/// The label of the rows (`PDBWIDE_RECIPE`; the published run's `v2.1` by default).
+fn recipe() -> String {
+    std::env::var("PDBWIDE_RECIPE")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "v2.1".to_string())
+}
+
+/// A bond at the link atom further than this (A) from the anchor's value is a link error, and so
+/// is an angle further than [`LINK_ANGLE_TOLERANCE`] (degrees): outside the spread of the deposits
+/// of the anchor (O-links 1.30 to 1.54 A from the 1st to the 99th percentile of 2,163 sites).
+const LINK_BOND_TOLERANCE: f64 = 0.25;
+const LINK_ANGLE_TOLERANCE: f64 = 25.0;
+/// C1 further than this (degrees) from the plane of a planar link (the Trp indole) is a link error,
+/// as in the deposit checks (GlycoFlow `deposition.PLANE_LIMIT`).
+const PLANE_TOLERANCE: f64 = 30.0;
+
+/// What is wrong with the link of a site on an anchor other than Asn (whose cis amide the caller
+/// checks as before): C1 out of the plane of a planar link (`plane`, degrees from it), else the bond
+/// (`bond`, A) or the angle (`angle`, degrees) at the link atom far from the anchor's values.
+fn link_error(
+    anchor: &reglyco_glycoflow::anchor::Anchor,
+    psi: f64,
+    bond: Option<f64>,
+    angle: Option<f64>,
+) -> Option<(&'static str, f64)> {
+    if let Some(off) = off_plane(anchor, psi).filter(|off| *off > PLANE_TOLERANCE) {
+        return Some(("plane", off));
+    }
+    if let Some(b) = bond.filter(|b| (b - anchor.bond).abs() > LINK_BOND_TOLERANCE) {
+        return Some(("bond", b));
+    }
+    angle
+        .filter(|a| (a - anchor.angle).abs() > LINK_ANGLE_TOLERANCE)
+        .map(|a| ("angle", a))
+}
+
+/// How far (degrees) psi is from the plane of a planar link; None for the links without one.
+fn off_plane(anchor: &reglyco_glycoflow::anchor::Anchor, psi: f64) -> Option<f64> {
+    match anchor.torsion {
+        reglyco_glycoflow::anchor::LinkTorsion::Planar { centre } => {
+            let d = (psi - centre).rem_euclid(360.0);
+            Some(d.min(360.0 - d))
+        }
+        reglyco_glycoflow::anchor::LinkTorsion::Free => None,
+    }
+}
+
+/// The bond (A) and the angle (degrees) at the link atom between the anchor atoms B and link and
+/// the anomeric carbon of the root.
+fn link_geometry(b: Option<V3>, link: Option<V3>, c1: Option<V3>) -> (Option<f64>, Option<f64>) {
+    let (Some(link), Some(c1)) = (link, c1) else {
+        return (None, None);
+    };
+    let bond = distance(link, c1);
+    let angle = b.map(|b| {
+        let u = [b[0] - link[0], b[1] - link[1], b[2] - link[2]];
+        let v = [c1[0] - link[0], c1[1] - link[1], c1[2] - link[2]];
+        let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let cos = dot / (distance(b, link) * bond).max(1e-9);
+        cos.clamp(-1.0, 1.0).acos().to_degrees()
+    });
+    (Some(bond), angle)
+}
+
+/// The anomeric carbon of a residue token (C2 for the ulosonic acids).
+fn anomeric_carbon(token: &str) -> &'static str {
+    if ["Neu", "Kdn", "Kdo"].iter().any(|k| token.contains(k)) {
+        "C2"
+    } else {
+        "C1"
+    }
+}
+
 /// Refit one site; the summary line, and the files written under `dir`. With `rescore`, that
 /// final model takes the place of the fits (steps 2 to 5), and the files are its own.
 #[allow(clippy::too_many_arguments)]
@@ -919,10 +1018,19 @@ fn fit_site(
         duplicates: deposited.duplicates.clone(),
     };
     let from_deposit = |fit: &SiteFit, x: &[V3]| recovery(&fit.problem, &moved_deposit, x, &[]);
+    // the glycans of the expression system (N-glycans) or the engine's inference candidates (other
+    // anchors): what the model is named after, and what an N-glycan grows to
     let suggestions: &[(&str, &str)] = if n_linked && !n_glycan {
         &[]
     } else {
         suggestions_for(&site_residue, host)
+    };
+    // the other anchors are not grown: no expression system says what an O-glycan grows to
+    let grow_covalent = number("PDBWIDE_GROW_COVALENT").is_some_and(|v| v != 0.0);
+    let growth: &[(&str, &str)] = if n_linked || grow_covalent {
+        suggestions
+    } else {
+        &[]
     };
     // the glycan of a list that is the tree (told by `true`), or the first one that holds it
     let holding = |list: &[(&str, &str)], sequence: &str| {
@@ -1532,7 +1640,7 @@ fn fit_site(
     while rescore.is_none() && fits < limit {
         let built = assessed.supported();
         let mut next = None;
-        for (glycan, s) in suggestions {
+        for (glycan, s) in growth {
             if !contains_tree(s, &sequence)? {
                 continue;
             }
@@ -1662,6 +1770,53 @@ fn fit_site(
             missing_atoms += atoms(false);
         }
     }
+    // the model never scores below the deposit on the same map and objective (on for the anchors
+    // other than Asn; PDBWIDE_DEPOSIT_FLOOR=0|1 switches it): otherwise the deposited coordinates are
+    // the model. A grown glycan is not compared with the deposit (it holds more residues).
+    let floor = number("PDBWIDE_DEPOSIT_FLOOR").map_or(!n_linked, |v| v != 0.0);
+    let mut deposit_kept = Value::Null;
+    if floor && added.is_empty() {
+        let now = compare(&fit, &assessed);
+        let objective = |side: &Value| side["objective"].as_f64();
+        if let (Some(model), Some(deposit)) =
+            (objective(&now["fit"]), objective(&comparison["deposit"]))
+            && model > deposit
+        {
+            let t = Instant::now();
+            let (d_fit, d_assessed) = fitter.place_atoms(&sequence, &deposited_atoms, None)?;
+            let mut record = stage_record(
+                "deposit kept: the model scored below it",
+                &sequence,
+                &d_fit,
+                &d_assessed,
+                t.elapsed().as_secs_f64(),
+            );
+            record["rejected"] =
+                json!({"objective": model, "loglik": now["fit"]["loglik"], "rmsd": now["rmsd"]});
+            stages.push(record);
+            deposit_kept = json!({
+                "stage": if rescore.is_some() { "final" } else { "first pass" },
+                "model_objective": model, "deposit_objective": deposit,
+                "model_loglik": now["fit"]["loglik"], "deposit_loglik": comparison["deposit"]["loglik"],
+                "model_rmsd": now["rmsd"], "model_from_deposit": now["from_deposit"],
+            });
+            (fit, assessed) = (d_fit, d_assessed);
+            let c = compare(&fit, &assessed);
+            comparison["fit_rejected"] = now["fit"].clone();
+            for k in [
+                "fit",
+                "density_fit",
+                "rmsd",
+                "core_rmsd",
+                "per_residue_rmsd",
+                "data_weight",
+                "ring_rmsd",
+            ] {
+                comparison[k] = c[k].clone();
+            }
+            comparison["from_deposit"] = json!(true);
+        }
+    }
     let fit_seconds = t0.elapsed().as_secs_f64();
     // the model: every deposited residue, and the added ones
     let best = &fit.outcome.basins[fit.outcome.best];
@@ -1742,6 +1897,39 @@ fn fit_site(
     let psi = best.pose.psi.to_degrees();
     if n_linked && psi.abs() < 90.0 {
         fit_errors.push(json!({"path": "r", "kind": "link", "fit": psi}));
+    }
+    // the link of the other anchors, in the deposit and in the model: C1 out of the Trp indole
+    // plane; a bond or an angle at the link atom far from the anchor's
+    let mut link = Value::Null;
+    if let (false, Some(anchor)) = (n_linked, reglyco_glycoflow::anchor::anchor(&site_residue)) {
+        let carbon = anomeric_carbon(tokens.get("r").map_or("", String::as_str));
+        let key = ("r".to_string(), carbon.to_string());
+        let b = atom_at(&structure, &residue, anchor.atoms[1]);
+        let at_link = atom_at(&structure, &residue, anchor.atoms[2]);
+        let (bond_d, angle_d) = link_geometry(b, at_link, deposited_atoms.get(&key).copied());
+        let (bond_f, angle_f) = link_geometry(b, at_link, model_atoms.atoms.get(&key).copied());
+        let psi_d = comparison["psi_n_deposit"].as_f64();
+        let measured =
+            |measure: &str, psi: f64, bond: Option<f64>, angle: Option<f64>| match measure {
+                "plane" => off_plane(anchor, psi),
+                "bond" => bond,
+                _ => angle,
+            };
+        if let Some((measure, value)) = psi_d.and_then(|p| link_error(anchor, p, bond_d, angle_d)) {
+            deposit_errors.push(json!({
+                "path": "r", "kind": "link", "measure": measure, "deposit": value,
+                "fit": measured(measure, psi, bond_f, angle_f),
+            }));
+        }
+        if let Some((measure, value)) = link_error(anchor, psi, bond_f, angle_f) {
+            fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
+        }
+        link = json!({
+            "anchor": anchor.residue, "linkage": anchor.linkage, "atoms": anchor.atoms,
+            "anomeric": carbon, "ideal": {"bond": anchor.bond, "angle": anchor.angle},
+            "psi_deposit": psi_d, "psi": psi,
+            "bond_deposit": bond_d, "bond": bond_f, "angle_deposit": angle_d, "angle": angle_f,
+        });
     }
     let residues: Vec<Value> = residue_paths(&fit)
         .into_iter()
@@ -1860,7 +2048,10 @@ fn fit_site(
         &best.x,
     );
     let mut summary = json!({
-        "recipe": "v2.1",
+        "recipe": recipe(),
+        "anchor": site_residue,
+        "link": link,
+        "deposit_kept": deposit_kept,
         "fit_preset": preset.name(),
         "deposited": deposited_sequence,
         "deposited_residues": deposit_paths.len(),
