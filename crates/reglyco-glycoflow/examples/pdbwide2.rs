@@ -2368,3 +2368,55 @@ fn main() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reglyco_glycoflow::anchor::anchor;
+
+    #[test]
+    fn link_errors_of_the_other_anchors() {
+        let trp = anchor("TRP").unwrap();
+        let ser = anchor("SER").unwrap();
+        let cys = anchor("CYS").unwrap();
+        // C1 in the indole plane (either side of 0) is fine, 45 deg out of it is not
+        assert_eq!(off_plane(trp, -10.0), Some(10.0));
+        assert_eq!(off_plane(trp, 350.0).map(|x| x.round()), Some(10.0));
+        assert!(link_error(trp, 12.0, Some(trp.bond), Some(trp.angle)).is_none());
+        assert_eq!(
+            link_error(trp, 45.0, Some(trp.bond), Some(trp.angle)).map(|e| e.0),
+            Some("plane")
+        );
+        // an O-link has no plane: any psi, but the bond and the angle at the link atom
+        assert_eq!(off_plane(ser, 37.0), None);
+        assert!(link_error(ser, 37.0, Some(1.43), Some(116.0)).is_none());
+        assert_eq!(
+            link_error(ser, 37.0, Some(1.80), Some(116.0)).map(|e| e.0),
+            Some("bond")
+        );
+        assert_eq!(
+            link_error(ser, 37.0, Some(1.43), Some(150.0)).map(|e| e.0),
+            Some("angle")
+        );
+        // an S-link is longer
+        assert!(link_error(cys, 90.0, Some(1.80), Some(101.0)).is_none());
+        assert_eq!(
+            link_error(cys, 90.0, Some(1.45), Some(101.0)).map(|e| e.0),
+            Some("bond")
+        );
+    }
+
+    #[test]
+    fn link_geometry_and_anomeric_carbon() {
+        let (bond, angle) = link_geometry(
+            Some([1.0, 0.0, 0.0]),
+            Some([0.0, 0.0, 0.0]),
+            Some([0.0, 1.5, 0.0]),
+        );
+        assert!((bond.unwrap() - 1.5).abs() < 1e-12);
+        assert!((angle.unwrap() - 90.0).abs() < 1e-9);
+        assert_eq!(link_geometry(None, Some([0.0; 3]), None), (None, None));
+        assert_eq!(anomeric_carbon("DNeup5Aca"), "C2");
+        assert_eq!(anomeric_carbon("DGalpNAca"), "C1");
+    }
+}
