@@ -80,7 +80,7 @@ use reglyco_glycoflow::evaluation::recovery;
 use reglyco_glycoflow::infer::{
     CoreFault, CorrectedTree, DENSITY_GATE, DensityLevels, Gate, N_GLYCAN_SUGGESTIONS,
     contains_tree, core_faults, corrected_tree, density_gate, pruned_sequence, statistical_support,
-    suggestions_for,
+    suggestions_for, with_anomers_flipped,
 };
 use reglyco_glycoflow::known::{
     CHAIR_TOLERANCE, GeometryError, KnownAtoms, hybrid, pose_from_atoms,
@@ -885,12 +885,97 @@ fn link_geometry(b: Option<V3>, link: Option<V3>, c1: Option<V3>) -> (Option<f64
 
 /// The anomeric carbon of a residue token (C2 for the ulosonic acids).
 fn anomeric_carbon(token: &str) -> &'static str {
-    if ["Neu", "Kdn", "Kdo"].iter().any(|k| token.contains(k)) {
+    if ["Neu", "KDN", "KDO", "Kdn", "Kdo"]
+        .iter()
+        .any(|k| token.contains(k))
+    {
         "C2"
     } else {
         "C1"
     }
 }
+
+/// What is wrong with the link of a placed glycan at an anchor other than Asn ([`link_error`]),
+/// measured on the coordinates `x` of the fit's problem.
+fn model_link_error(fit: &SiteFit, x: &[V3]) -> Option<(&'static str, f64)> {
+    let anchor = reglyco_glycoflow::anchor::anchor(&fit.site.residue_name)?;
+    if anchor.residue == "ASN" {
+        return None;
+    }
+    let p = &fit.problem;
+    let [a, b, l] = p.anchor;
+    let c1 = x[p.c1];
+    let (bond, angle) = link_geometry(Some(b), Some(l), Some(c1));
+    link_error(anchor, dihedral(a, b, l, c1).to_degrees(), bond, angle)
+}
+
+/// The tree paths of the deposited residues whose anomer label the deposit's own geometry
+/// contradicts (`deposition::check`: the signed volume at the anomeric carbon against GlycoFlow's
+/// template of the labels), at a site of `anchor_residue`.
+fn anomer_mismatches(
+    model: &GlycoflowModel,
+    structure: &Structure,
+    residue: &ResidueId,
+    anchor_residue: &str,
+    deposited: &DepositedGlycan,
+    sequence: &str,
+) -> BTreeSet<String> {
+    let Some(anchor) = reglyco_glycoflow::anchor::anchor(anchor_residue) else {
+        return BTreeSet::new();
+    };
+    let at = |name: &str| atom_at(structure, residue, name);
+    let (Some(a), Some(b), Some(l)) = (
+        at(anchor.atoms[0]),
+        at(anchor.atoms[1]),
+        at(anchor.atoms[2]),
+    ) else {
+        return BTreeSet::new();
+    };
+    let Ok(built) = model.library.build(sequence, None) else {
+        return BTreeSet::new();
+    };
+    let Some((template, root_link)) = reglyco_glycoflow::deposition::reference_template(&built)
+    else {
+        return BTreeSet::new();
+    };
+    reglyco_glycoflow::deposition::check(
+        deposited,
+        &[a, b, l],
+        anchor.torsion,
+        &template,
+        root_link,
+    )
+    .anomer_mismatch
+    .into_iter()
+    .map(|m| m.path)
+    .collect()
+}
+
+/// The chemistry errors of a glycan's coordinates that the deposit floor weighs (an N-acetyl group
+/// cis, a ring off its chair, the link off its geometry), as `kind path` strings.
+fn chemistry_errors(
+    errors: &[(String, GeometryError)],
+    link: Option<(&'static str, f64)>,
+) -> Vec<String> {
+    let mut out: Vec<String> = errors
+        .iter()
+        .map(|(path, e)| match e {
+            GeometryError::Acetyl(_) => format!("acetyl {path}"),
+            GeometryError::Ring(_) => format!("ring {path}"),
+        })
+        .collect();
+    if let Some((measure, _)) = link {
+        out.push(format!("link r ({measure})"));
+    }
+    out
+}
+
+/// Margin (objective units) within which the deposit floor prefers a model that mends the
+/// deposit's chemistry to a deposit that scores a little better (`PDBWIDE_FLOOR_TOLERANCE`), and
+/// by which a deposit's anomer label must lose to the other anomer in the map (log-likelihood) to
+/// be changed: the search noise between seeds is below 1 unit at 95% of sites, and 2 units of
+/// log-likelihood is the likelihood-ratio bound for one parameter at p = 0.05 (3.84 / 2).
+const FLOOR_TOLERANCE: f64 = 2.0;
 
 /// Refit one site; the summary line, and the files written under `dir`. With `rescore`, that
 /// final model takes the place of the fits (steps 2 to 5), and the files are its own.
@@ -1012,11 +1097,28 @@ fn fit_site(
     // the rules of the eukaryotic core holds for it, so its tree is fitted as deposited and not grown
     let n_glycan = n_linked && host != OWN_GLYCAN;
     // 1. the deposited tree with the core linkages and the anomers corrected
-    let corrected = if n_glycan {
+    let mut corrected = if n_glycan {
         corrected_tree(&deposited_sequence, host)?
     } else {
         CorrectedTree::unchanged(&deposited_sequence)
     };
+    // the anchors other than Asn: the tolerance of the deposit floor and of the anomer test
+    // (PDBWIDE_FLOOR_TOLERANCE), and the residues whose anomer label the deposit's own geometry
+    // contradicts, whose two anomers the fit tests against the map (PDBWIDE_ANOMER_TEST=0|1)
+    let tolerance = number("PDBWIDE_FLOOR_TOLERANCE").unwrap_or(FLOOR_TOLERANCE);
+    let mismatched: BTreeSet<String> =
+        if !n_linked && number("PDBWIDE_ANOMER_TEST").is_none_or(|v| v != 0.0) {
+            anomer_mismatches(
+                model,
+                &structure,
+                &residue,
+                &site_residue,
+                &deposited,
+                &deposited_sequence,
+            )
+        } else {
+            BTreeSet::new()
+        };
     // the deposited atoms by the paths of the corrected tree
     let deposited_atoms: BTreeMap<(String, String), V3> = deposited
         .atoms
@@ -1104,21 +1206,113 @@ fn fit_site(
         errors
     };
     let errors = geometry_errors(&deposit_atoms, &deposit_tokens);
-    let known = KnownAtoms {
-        atoms: deposited_atoms.clone(),
-        rigid: corrected
-            .changed
-            .iter()
-            .map(|c| c.0.clone())
-            .chain(corrected.relinked.iter().map(|c| c.1.clone()))
-            .collect(),
-    }
-    .without(&errors);
-    let t0 = Instant::now();
-    let (mut fit, mut assessed) = match rescore {
-        None => fitter.fit(&corrected.sequence, Some(known))?,
-        Some(r) => fitter.place(&corrected.sequence, r)?,
+    // the deposited atoms as the start of a fit of `tree`: a residue whose anomer it changes, or
+    // that `rigid` names, only takes its place from them
+    let known_for = |tree: &CorrectedTree, rigid: &BTreeSet<String>| {
+        KnownAtoms {
+            atoms: deposited_atoms.clone(),
+            rigid: tree
+                .changed
+                .iter()
+                .map(|c| c.0.clone())
+                .chain(tree.relinked.iter().map(|c| c.1.clone()))
+                .chain(rigid.iter().cloned())
+                .collect(),
+        }
+        .without(&errors)
     };
+    let t0 = Instant::now();
+    // a residue whose anomer label the deposit's geometry contradicts: the label's anomer, placed
+    // from the deposit as a rigid body (its anomeric centre would otherwise be built half-way
+    // between the two configurations, with the link bent to make up for it), against the other
+    // anomer, on the deposit's atoms as they are. The map decides: the other anomer when its
+    // log-likelihood is higher by more than the tolerance and its objective is lower too;
+    // otherwise the label stays.
+    let mut anomer_test = Value::Null;
+    let (mut fit, mut assessed) = match rescore {
+        None if !mismatched.is_empty() => {
+            let label = fitter.fit(
+                &corrected.sequence,
+                Some(known_for(&corrected, &mismatched)),
+            )?;
+            let other_tree = with_anomers_flipped(&corrected.sequence, &mismatched)?;
+            let other = fitter.fit(
+                &other_tree.sequence,
+                Some(known_for(&corrected, &BTreeSet::new())),
+            )?;
+            let terms = |f: &(SiteFit, Assessed)| f.0.outcome.basins[f.0.outcome.best].terms;
+            let (l, o) = (terms(&label), terms(&other));
+            let geometry = o.loglik > l.loglik + tolerance && o.total < l.total;
+            anomer_test = json!({
+                "paths": mismatched, "label": corrected.sequence, "geometry": other_tree.sequence,
+                "loglik_label": l.loglik, "loglik_geometry": o.loglik,
+                "objective_label": l.total, "objective_geometry": o.total,
+                "tolerance": tolerance,
+                "chosen": if geometry { "geometry" } else { "label" },
+            });
+            if geometry {
+                corrected = other_tree;
+                other
+            } else {
+                label
+            }
+        }
+        None => fitter.fit(
+            &corrected.sequence,
+            Some(known_for(&corrected, &BTreeSet::new())),
+        )?,
+        Some(r) => {
+            // the anomers the first pass chose
+            anomer_test = r.first["anomer_test"].clone();
+            if anomer_test["chosen"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("geometry"))
+            {
+                corrected = with_anomers_flipped(&corrected.sequence, &mismatched)?;
+            }
+            fitter.place(&corrected.sequence, r)?
+        }
+    };
+    // a link the refinement left off its geometry (the bond or the angle at the link atom, C1
+    // out of the Trp plane): the selected model refined further at weight 1, and kept when the
+    // objective with the restraints is lower (PDBWIDE_LINK_STEPS steps, 0 switches it off). The
+    // refinement of a start whose link is far off (a deposit's) can stop short of it.
+    let mut link_polish = Value::Null;
+    let link_steps = number("PDBWIDE_LINK_STEPS").map_or(1200, |v| v as usize);
+    if !n_linked && rescore.is_none() && link_steps > 0 {
+        let best = fit.outcome.best;
+        let b = &fit.outcome.basins[best];
+        if let Some((measure, value)) = model_link_error(&fit, &b.x) {
+            let c = cartesian_refine(
+                &fit.problem,
+                &b.x,
+                b.template,
+                link_steps,
+                refine.0,
+                &refine.1,
+            );
+            let before = b.terms.total + b.e_restraint;
+            let after = model_link_error(&fit, &c.x);
+            let kept = c.total < before;
+            link_polish = json!({
+                "error": {"measure": measure, "value": value}, "steps": link_steps,
+                "total_before": before, "total_after": c.total,
+                "loglik_before": b.terms.loglik, "loglik_after": c.terms.loglik,
+                "error_after": after.map(|(m, v)| json!({"measure": m, "value": v})),
+                "kept": kept,
+            });
+            if kept {
+                let p = &fit.problem;
+                let pose = pose_from_atoms(p, |i| Some(c.x[i]), &fit.outcome.basins[best].pose);
+                let basin = &mut fit.outcome.basins[best];
+                basin.pose = pose;
+                basin.x = c.x;
+                basin.terms = c.terms;
+                basin.e_restraint = c.e_restraint;
+                assessed = assess(&fit, &map, &fitter.options);
+            }
+        }
+    }
     let mut fits = 1;
     let mut sequence = corrected.sequence.clone();
     let deposit_paths = residue_paths(&fit);
@@ -1854,12 +2048,53 @@ fn fit_site(
         number("PDBWIDE_DEPOSIT_FLOOR").map_or(!n_linked, |v| v != 0.0)
     };
     let mut deposit_kept = Value::Null;
+    // the chemistry the floor weighs, of the deposit and of the model: within the tolerance a
+    // model that mends the deposit's errors and makes none is not given up for the deposit
+    // (PDBWIDE_FLOOR_TOLERANCE=0: the strict floor of the first run of these sites)
+    let mut floor_record = Value::Null;
     if floor && added.is_empty() {
         let now = compare(&fit, &assessed);
         let objective = |side: &Value| side["objective"].as_f64();
+        let anchor = reglyco_glycoflow::anchor::anchor(&site_residue);
+        let deposit_link = anchor.and_then(|a| {
+            let carbon = anomeric_carbon(deposit_tokens.get("r").map_or("", String::as_str));
+            let c1 = deposited_atoms
+                .get(&("r".to_string(), carbon.to_string()))
+                .copied();
+            let (b, l) = (
+                atom_at(&structure, &residue, a.atoms[1]),
+                atom_at(&structure, &residue, a.atoms[2]),
+            );
+            let psi = comparison["psi_n_deposit"].as_f64()?;
+            let (bond, angle) = link_geometry(b, l, c1);
+            link_error(a, psi, bond, angle).filter(|_| !n_linked)
+        });
+        let mut deposit_chemistry = chemistry_errors(&errors, deposit_link);
+        deposit_chemistry.extend(mismatched.iter().map(|p| format!("anomer {p}")));
+        let model_tokens: BTreeMap<String, String> = sequence_paths(&sequence)?
+            .into_iter()
+            .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
+            .collect();
+        let b = &fit.outcome.basins[fit.outcome.best];
+        let model_chemistry = chemistry_errors(
+            &geometry_errors(&KnownAtoms::of_fit(&fit.problem, &b.x, None), &model_tokens),
+            model_link_error(&fit, &b.x),
+        );
         if let (Some(model), Some(deposit)) =
             (objective(&now["fit"]), objective(&comparison["deposit"]))
-            && model > deposit
+        {
+            let mends = !deposit_chemistry.is_empty() && model_chemistry.is_empty();
+            let keep_fit = model <= deposit || (mends && model - deposit <= tolerance);
+            floor_record = json!({
+                "margin": model - deposit, "tolerance": tolerance,
+                "deposit_chemistry": deposit_chemistry, "model_chemistry": model_chemistry,
+                "kept": if keep_fit { "fit" } else { "deposit" },
+                "tie_break": keep_fit && model > deposit,
+            });
+        }
+        if let (Some(model), Some(deposit)) =
+            (objective(&now["fit"]), objective(&comparison["deposit"]))
+            && floor_record["kept"] == "deposit"
         {
             let t = Instant::now();
             let (d_fit, d_assessed) = fitter.place_atoms(&sequence, &deposited_atoms, None)?;
@@ -2002,6 +2237,22 @@ fn fit_site(
         }
         if let Some((measure, value)) = link_error(anchor, psi, bond_f, angle_f) {
             fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
+        }
+        // an anomer label the deposit's geometry contradicts: the model's anomer (the label's, or
+        // the other one where the map chose it or the deposit was kept) agrees with its geometry
+        let deposited_tokens: BTreeMap<String, String> = sequence_paths(&deposited_sequence)?
+            .into_iter()
+            .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
+            .collect();
+        for path in &mismatched {
+            deposit_errors.push(json!({
+                "path": path, "kind": "anomer", "residue": deposited_tokens.get(path),
+                "deposit": deposited_tokens.get(path), "fit": tokens.get(path),
+            }));
+            // the deposit kept with the label its coordinates contradict: the contradiction stays
+            if !deposit_kept.is_null() && tokens.get(path) == deposited_tokens.get(path) {
+                fit_errors.push(json!({"path": path, "kind": "anomer", "fit": tokens.get(path)}));
+            }
         }
         link = json!({
             "anchor": anchor.residue, "linkage": anchor.linkage, "atoms": anchor.atoms,
@@ -2161,6 +2412,12 @@ fn fit_site(
         "resolution": fit.resolution, "sigma": fit.sigma.selected,
         "fits": fits, "fit_seconds": fit_seconds,
     });
+    // the records of the anchors other than Asn (an N site's line is as it was)
+    if !n_linked {
+        summary["floor"] = floor_record;
+        summary["anomer_test"] = anomer_test;
+        summary["link_polish"] = link_polish;
+    }
     let extend = match &extension {
         Some(e) => extension_report(e),
         None => json!({
