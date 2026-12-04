@@ -1000,7 +1000,11 @@ fn model_link_error(fit: &SiteFit, x: &[V3]) -> Option<(&'static str, f64)> {
 }
 
 /// [`model_link_error`] with the angle tolerance `angle_tolerance` (degrees).
-fn model_link_error_within(fit: &SiteFit, x: &[V3], angle_tolerance: f64) -> Option<(&'static str, f64)> {
+fn model_link_error_within(
+    fit: &SiteFit,
+    x: &[V3],
+    angle_tolerance: f64,
+) -> Option<(&'static str, f64)> {
     let anchor = reglyco_glycoflow::anchor::anchor(&fit.site.residue_name)?;
     if anchor.residue == "ASN" {
         return None;
@@ -1009,7 +1013,13 @@ fn model_link_error_within(fit: &SiteFit, x: &[V3], angle_tolerance: f64) -> Opt
     let [a, b, l] = p.anchor;
     let c1 = x[p.c1];
     let (bond, angle) = link_geometry(Some(b), Some(l), Some(c1));
-    link_error_within(anchor, dihedral(a, b, l, c1).to_degrees(), bond, angle, angle_tolerance)
+    link_error_within(
+        anchor,
+        dihedral(a, b, l, c1).to_degrees(),
+        bond,
+        angle,
+        angle_tolerance,
+    )
 }
 
 /// The tree paths of the deposited residues whose anomer label the deposit's own geometry
@@ -2164,12 +2174,14 @@ fn fit_site(
     // its link is then within; still outside, it is flagged below (C1 out of the Trp plane is not
     // this refinement's to mend). Before the deposit floor, which then weighs the model as taken.
     let mut held_polish = Value::Null;
+    // the model before step 6, for the deposit floor (below)
+    let mut before_held = None;
     if !n_linked && rescore.is_none() && number("PDBWIDE_LINK_STEPS").is_none_or(|v| v > 0.0) {
         let tolerance = model_angle_tolerance();
         let best = fit.outcome.best;
         let b = &fit.outcome.basins[best];
-        if let Some((measure, value)) = model_link_error_within(&fit, &b.x, tolerance)
-            .filter(|(m, _)| *m != "plane")
+        if let Some((measure, value)) =
+            model_link_error_within(&fit, &b.x, tolerance).filter(|(m, _)| *m != "plane")
         {
             let t = Instant::now();
             let steps = number("PDBWIDE_LINK_STEPS").map_or(1200, |v| v as usize);
@@ -2187,6 +2199,7 @@ fn fit_site(
                 "kept": kept,
             });
             if kept {
+                before_held = Some(fit.outcome.basins[best].clone());
                 let p = &fit.problem;
                 let pose = pose_from_atoms(p, |i| Some(c.x[i]), &fit.outcome.basins[best].pose);
                 let basin = &mut fit.outcome.basins[best];
@@ -2235,7 +2248,14 @@ fn fit_site(
             let mut restraints = fitter.options.fit.restraints;
             restraints.link = Some(ASN_LINK);
             let lr = fitter.options.fit.cartesian_lr;
-            let c = cartesian_refine(&fit.problem, &b.x, b.template, asn_link_steps, lr, &restraints);
+            let c = cartesian_refine(
+                &fit.problem,
+                &b.x,
+                b.template,
+                asn_link_steps,
+                lr,
+                &restraints,
+            );
             let after = link_at(&fit.problem, &c.x);
             let kept = link_ok(after);
             asn_link_polish = json!({
@@ -2376,6 +2396,74 @@ fn fit_site(
                 "kept": if keep_fit { "fit" } else { "deposit" },
                 "tie_break": keep_fit && model > deposit,
             });
+        }
+        // step 6 does not hand a site to a deposit whose own link is off the model's tolerance when
+        // the fit before step 6 would have been kept (the map holds the glycan where the link
+        // bends, and the deposit bends it more): that fit is the model, its link flagged
+        let deposit_link_off = anchor
+            .and_then(|a| {
+                let carbon = anomeric_carbon(deposit_tokens.get("r").map_or("", String::as_str));
+                let c1 = deposited_atoms
+                    .get(&("r".to_string(), carbon.to_string()))
+                    .copied();
+                let (b, l) = (
+                    atom_at(&structure, &residue, a.atoms[1]),
+                    atom_at(&structure, &residue, a.atoms[2]),
+                );
+                let psi = comparison["psi_n_deposit"].as_f64()?;
+                let (bond, angle) = link_geometry(b, l, c1);
+                link_error_within(a, psi, bond, angle, model_angle_tolerance())
+            })
+            .is_some();
+        if floor_record["kept"] == "deposit"
+            && deposit_link_off
+            && !n_linked
+            && let (Some(before), Some(deposit)) =
+                (before_held.take(), objective(&comparison["deposit"]))
+        {
+            {
+                let best = fit.outcome.best;
+                let held = std::mem::replace(&mut fit.outcome.basins[best], before);
+                let a2 = assess(&fit, &map, &fitter.options);
+                let now2 = compare(&fit, &a2);
+                let b2 = &fit.outcome.basins[best];
+                let model_chemistry2 = chemistry_errors(
+                    &geometry_errors(
+                        &KnownAtoms::of_fit(&fit.problem, &b2.x, None),
+                        &model_tokens,
+                    ),
+                    model_link_error(&fit, &b2.x),
+                );
+                let keep_before = objective(&now2["fit"]).is_some_and(|m2| {
+                    let mends2 = !deposit_chemistry.is_empty() && model_chemistry2.is_empty();
+                    m2 <= deposit || (mends2 && m2 - deposit <= tolerance)
+                });
+                if keep_before {
+                    let m2 = objective(&now2["fit"]).unwrap_or(f64::NAN);
+                    assessed = a2;
+                    for k in [
+                        "fit",
+                        "density_fit",
+                        "rmsd",
+                        "core_rmsd",
+                        "per_residue_rmsd",
+                    ] {
+                        comparison[k] = now2[k].clone();
+                    }
+                    held_polish["kept"] = json!(false);
+                    held_polish["reverted"] = json!(
+                        "the deposit floor kept the deposit, whose link is off too, over the held fit; the fit before is kept"
+                    );
+                    floor_record = json!({
+                        "margin": m2 - deposit, "tolerance": tolerance,
+                        "deposit_chemistry": deposit_chemistry, "model_chemistry": model_chemistry2,
+                        "kept": "fit", "tie_break": m2 > deposit, "held_reverted": true,
+                        "margin_held": floor_record["margin"].clone(),
+                    });
+                } else {
+                    fit.outcome.basins[best] = held;
+                }
+            }
         }
         if let (Some(model), Some(deposit)) =
             (objective(&now["fit"]), objective(&comparison["deposit"]))
