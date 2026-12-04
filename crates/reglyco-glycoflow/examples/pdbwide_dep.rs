@@ -167,6 +167,7 @@ fn site(model: &GlycoflowModel, site: &Value, priors: &PriorCache) -> Result<Val
             sd_volume: d.sd_volume * sd,
             sd_ring: d.sd_ring * sd,
             sd_amide: d.sd_amide * sd,
+            link: None,
         };
         let c = cartesian_refine(
             p,

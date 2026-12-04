@@ -53,6 +53,16 @@
 //!
 //! `PDBWIDE_RECIPE=<label>` labels the rows (default `v2.1`, the published run).
 //!
+//! The link at the asparagine (`ASN_LINK_BOND`, `ASN_LINK_ANGLE`: ND2-C1 1.30-1.65 A, CG-ND2-C1
+//! 108-138 deg): the refits of a rebuilt side chain (step 3) hold the bond and the angle as such
+//! (`ASN_LINK`) and a refit with its link outside is not taken; a model whose link is still outside
+//! after step 5 is refined once more with the link held (6., `link_polish`), and taken when its
+//! link is then within; a model left outside is flagged (`fit_errors`, kind `link` with its
+//! `measure`, bond or angle). Every N-linked row has `link` (the model's and the deposit's bond,
+//! angle and psi). A site whose link is within at every step is fitted as before.
+//! `PDBWIDE_ASN_LINK=0` fits as the published v2 run did (no link held, refused, refined or
+//! flagged, no `link`). `PDBWIDE_LINK_STEPS` (default 1200) sets the steps of 6.
+//!
 //! `PDBWIDE_PRESET=standard|fast-safe` chooses the fit settings (`FitPreset`; default `standard`, the
 //! settings of the published v2 refit, not the library's default); the row records it as `fit_preset`.
 //!
@@ -73,7 +83,7 @@ use glycoflow_core::model::Precision;
 use glysys::{BuildOptions, ResidueId, Structure, Vec3, read_pdb};
 use reglyco_density::DensityMap;
 use reglyco_glycoflow::cartesian::{
-    DataWeight, Restraints, cartesian_refine, cartesian_refine_weighted,
+    DataWeight, LinkRestraint, Restraints, cartesian_refine, cartesian_refine_weighted,
 };
 use reglyco_glycoflow::ensemble::{EnsembleOptions, superpose};
 use reglyco_glycoflow::evaluation::recovery;
@@ -697,6 +707,69 @@ const ASN_TRIALS_MOVED: usize = 4;
 const ASN_APART_MOVED: f64 = 20.0;
 /// Closest approach of a rebuilt carbon, and of a rebuilt N or O, to the atoms around (A).
 const ASN_CONTACT: [f64; 2] = [3.0, 2.6];
+/// The link of a rebuilt side chain in the refits of the rebuild and in every fit after it: the
+/// ND2-C1 bond and the CG-ND2-C1 angle held as such, as stiffly as the link torsion of a moved
+/// glycan (`ASN_AMIDE_SD`), and kept within 0.05 A and 6 deg by the data-weighted refinement.
+/// Without it the CG-C1 distance alone holds the angle; that distance is longest, and flat, with
+/// C1 in line with CG and ND2, and the 2-deg link torsion pushed C1 there in the published v2 run
+/// (CG-ND2-C1 near 180 deg, ND2-C1 down to 1.34 A, psi "trans" only by measure).
+/// `PDBWIDE_ASN_LINK=0` switches this and the check below off (the published v2 behaviour).
+const ASN_LINK: LinkRestraint = LinkRestraint {
+    sd_bond: 0.02,
+    sd_angle: 2.0,
+    max_bond: 0.05,
+    max_angle: 6.0,
+};
+/// The link at the asparagine as the run checks it: ND2-C1 (A) and CG-ND2-C1 (degrees) within
+/// these (ideal 1.45 A, 123 deg). A rebuild whose refit leaves it outside is not taken; a model
+/// left outside is refined once more with the link held (step 6), and flagged if it stays outside.
+const ASN_LINK_BOND: (f64, f64) = (1.30, 1.65);
+const ASN_LINK_ANGLE: (f64, f64) = (108.0, 138.0);
+
+/// ND2-C1 (A) and CG-ND2-C1 (degrees) of the selected model of a fit (C1 of the root against the
+/// link atom and A1 of its site, which are the rebuilt ones in a fit on a rebuilt side chain).
+fn asn_link_geometry(fit: &SiteFit) -> (f64, f64) {
+    link_at(&fit.problem, &fit.outcome.basins[fit.outcome.best].x)
+}
+
+/// [`asn_link_geometry`] of the coordinates `x` of a problem.
+fn link_at(p: &SiteProblem, x: &[V3]) -> (f64, f64) {
+    let [_, cg, nd2] = p.anchor;
+    link_of(cg, nd2, x[p.c1])
+}
+
+/// ND2-C1 (A) and CG-ND2-C1 (degrees).
+fn link_of(cg: V3, nd2: V3, c1: V3) -> (f64, f64) {
+    let (u, v) = (
+        [cg[0] - nd2[0], cg[1] - nd2[1], cg[2] - nd2[2]],
+        [c1[0] - nd2[0], c1[1] - nd2[1], c1[2] - nd2[2]],
+    );
+    let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let sine = (cross[0].powi(2) + cross[1].powi(2) + cross[2].powi(2)).sqrt();
+    (distance(c1, nd2), sine.atan2(dot).to_degrees())
+}
+
+/// Whether a link (`asn_link_geometry`) is within `ASN_LINK_BOND` and `ASN_LINK_ANGLE`.
+fn link_ok(link: (f64, f64)) -> bool {
+    asn_link_error(link).is_none()
+}
+
+/// The measure of a link outside `ASN_LINK_BOND` or `ASN_LINK_ANGLE` (the bond first, as at the
+/// other anchors), with its value.
+fn asn_link_error((bond, angle): (f64, f64)) -> Option<(&'static str, f64)> {
+    if !(ASN_LINK_BOND.0..=ASN_LINK_BOND.1).contains(&bond) {
+        Some(("bond", bond))
+    } else if !(ASN_LINK_ANGLE.0..=ASN_LINK_ANGLE.1).contains(&angle) {
+        Some(("angle", angle))
+    } else {
+        None
+    }
+}
 
 /// Side chains of the asparagine of a fitted site that would put a trans link within `reach` of
 /// C1 of the fitted glycan, the nearest first, each with that distance; none of them in contact
@@ -1700,6 +1773,9 @@ fn fit_site(
             pose_kept = rejected;
         }
     }
+    // the link at the asparagine held as a bond and an angle in a rebuild, a refit with a bent link
+    // refused, a model with a bent link refined with it held (6.) and flagged (`ASN_LINK`)
+    let link_fix = n_linked && number("PDBWIDE_ASN_LINK").is_none_or(|f| f != 0.0);
     // 3. a cis amide the fit could not turn on the deposited side chain: the side chain rebuilt
     // under the glycan, kept when the link is then trans, the glycan stays in its pose and the
     // map holds the glycan and the side chain as well as before
@@ -1714,6 +1790,7 @@ fn fit_site(
         let apart_moved = number("PDBWIDE_ASN_APART_MOVED").unwrap_or(ASN_APART_MOVED);
         // a trans link also where the residues the map supports pay for it (1; off by default)
         let force = number("PDBWIDE_ASN_FORCE").is_some_and(|f| f != 0.0);
+        let mut link_refused = 0usize;
         let at = |name: &str| atom_at(&structure, &residue, name);
         let old = [at("CG"), at("OD1"), at("ND2")];
         let level = |x: &[V3]| assessed.levels.as_ref().and_then(|l| l.fraction(&map, x));
@@ -1755,6 +1832,9 @@ fn fit_site(
                 let x = &fit.outcome.basins[fit.outcome.best].x;
                 let under;
                 let mut trial = fitter.moved(&rebuilt, &side.atoms());
+                if link_fix {
+                    trial.options.fit.restraints.link = Some(ASN_LINK);
+                }
                 let x = if moved {
                     trial.options.problem.amide_sd_deg = amide_sd;
                     under = moved_under(x, &fit.problem.keep, fit.problem.c1, side.c1);
@@ -1781,7 +1861,11 @@ fn fit_site(
                 // decide, the link is trans
                 let kept = moved && assessed.supported().is_subset(&r_assessed.supported());
                 let safe = kept && !loses_density(&assessed.density, &r_assessed.density);
-                let accepted = trans && dense && ((holds && stays) || safe);
+                // and the link is a link: bond and angle at ND2 near their ideal values
+                let link = asn_link_geometry(&r_fit);
+                let linked = !link_fix || link_ok(link);
+                let taken_but_link = trans && dense && ((holds && stays) || safe);
+                let accepted = taken_but_link && linked;
                 // the residues the map supports keep their density, the others may lose it
                 let supported = assessed.supported();
                 let held = |d: &BTreeMap<String, f64>| -> BTreeMap<String, f64> {
@@ -1791,21 +1875,30 @@ fn fit_site(
                         .map(of)
                         .collect()
                 };
-                let costs_nothing = trans
+                let valid_but_link = trans
                     && (force
                         || (kept
                             && !loses_density(
                                 &held(&assessed.density),
                                 &held(&r_assessed.density),
                             )));
-                tried.push(json!({
+                let costs_nothing = valid_but_link && linked;
+                let mut record = json!({
                     "chi1": side.chi1, "chi2": side.chi2, "away": away, "psi": psi,
                     "loglik": loglik, "level": new_level, "stays": stays, "holds": holds,
                     "safe": safe, "moved": moved, "accepted": accepted,
                     "costs_nothing": costs_nothing, "kept": kept,
                     "density": r_assessed.density,
                     "seconds": t.elapsed().as_secs_f64(),
-                }));
+                });
+                if link_fix {
+                    record["link"] = json!({"bond": link.0, "angle": link.1, "ok": linked});
+                    // taken (or valid) but for its link
+                    if !linked && (taken_but_link || valid_but_link) {
+                        link_refused += 1;
+                    }
+                }
+                tried.push(record);
                 let options = trial.options.clone();
                 let seconds = t.elapsed().as_secs_f64();
                 let found = (
@@ -1846,6 +1939,10 @@ fn fit_site(
             "chi_deposit": chi, "psi_deposit_side_chain": old_psi,
             "loglik_deposit_side_chain": old_loglik, "level_deposit_side_chain": old_level,
         });
+        if link_fix {
+            // the trials refused for their link alone
+            asn["link_refused"] = json!(link_refused);
+        }
         if let Some((side, rebuilt, r_fit, r_assessed, new_level, options, _)) = taken {
             rebuilt_protein = rebuilt;
             fitter = fitter.moved(&rebuilt_protein, &side.atoms());
@@ -2029,6 +2126,66 @@ fn fit_site(
             tree = wider;
             added.extend(accepted.iter().cloned());
             (fit, assessed, sequence) = (k_fit, k_assessed, kept);
+        }
+    }
+    // 6. a link at the asparagine the fits left outside its range (`ASN_LINK_BOND`,
+    // `ASN_LINK_ANGLE`): the model refined once more with the link held (`ASN_LINK`), at weight
+    // 1, and taken when its link is then within; still outside, it is flagged below
+    let mut asn_link_polish = Value::Null;
+    let asn_link_steps = number("PDBWIDE_LINK_STEPS").map_or(1200, |v| v as usize);
+    if link_fix && rescore.is_none() && asn_link_steps > 0 {
+        let link = asn_link_geometry(&fit);
+        if let Some((measure, value)) = asn_link_error(link) {
+            let t = Instant::now();
+            let best = fit.outcome.best;
+            let b = &fit.outcome.basins[best];
+            let mut restraints = fitter.options.fit.restraints;
+            restraints.link = Some(ASN_LINK);
+            let lr = fitter.options.fit.cartesian_lr;
+            let c = cartesian_refine(&fit.problem, &b.x, b.template, asn_link_steps, lr, &restraints);
+            let after = link_at(&fit.problem, &c.x);
+            let kept = link_ok(after);
+            asn_link_polish = json!({
+                "error": {"measure": measure, "value": value}, "steps": asn_link_steps,
+                "bond_before": link.0, "angle_before": link.1,
+                "bond_after": after.0, "angle_after": after.1,
+                "loglik_before": b.terms.loglik, "loglik_after": c.terms.loglik,
+                "kept": kept,
+            });
+            if kept {
+                let p = &fit.problem;
+                let pose = pose_from_atoms(p, |i| Some(c.x[i]), &fit.outcome.basins[best].pose);
+                let basin = &mut fit.outcome.basins[best];
+                basin.pose = pose;
+                basin.x = c.x;
+                basin.terms = c.terms;
+                basin.e_restraint = c.e_restraint;
+                let was = assessed.supported();
+                assessed = assess(&fit, &map, &fitter.options);
+                // residues the map supported before and no longer does
+                let now = assessed.supported();
+                let lost: Vec<&String> = was.difference(&now).collect();
+                asn_link_polish["supported_lost"] = json!(lost);
+                let c = compare(&fit, &assessed);
+                for k in [
+                    "fit",
+                    "density_fit",
+                    "rmsd",
+                    "core_rmsd",
+                    "per_residue_rmsd",
+                ] {
+                    comparison[k] = c[k].clone();
+                }
+                comparison["from_deposit"] =
+                    json!(comparison["from_deposit"] == true && c["from_deposit"] == true);
+                stages.push(stage_record(
+                    "link at the asparagine refined",
+                    &sequence,
+                    &fit,
+                    &assessed,
+                    t.elapsed().as_secs_f64(),
+                ));
+            }
         }
     }
     // rescore: the final model on the tree of the first pass, with its residue names
@@ -2296,6 +2453,31 @@ fn fit_site(
             "bond_deposit": bond_d, "bond": bond_f, "angle_deposit": angle_d, "angle": angle_f,
         });
     }
+    // the bond and the angle of the link at the asparagine (`ASN_LINK_BOND`, `ASN_LINK_ANGLE`),
+    // of the model and of the deposit
+    if link_fix {
+        let model = link_at(&fit.problem, &best.x);
+        if let Some((measure, value)) = asn_link_error(model) {
+            fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
+        }
+        let at = |name: &str| atom_at(&structure, &residue, name);
+        let deposit = match (
+            at("CG"),
+            at("ND2"),
+            deposited_atoms.get(&("r".to_string(), "C1".to_string())),
+        ) {
+            (Some(cg), Some(nd2), Some(c1)) => Some(link_of(cg, nd2, *c1)),
+            _ => None,
+        };
+        link = json!({
+            "anchor": "ASN", "atoms": ["CB", "CG", "ND2"], "anomeric": "C1",
+            "ideal": {"bond": fit.problem.bond, "angle": fit.problem.angle.to_degrees()},
+            "range": {"bond": ASN_LINK_BOND, "angle": ASN_LINK_ANGLE},
+            "psi_deposit": comparison["psi_n_deposit"], "psi": psi,
+            "bond_deposit": deposit.map(|d| d.0), "bond": model.0,
+            "angle_deposit": deposit.map(|d| d.1), "angle": model.1,
+        });
+    }
     let residues: Vec<Value> = residue_paths(&fit)
         .into_iter()
         .map(|path| {
@@ -2412,6 +2594,11 @@ fn fit_site(
         .x,
         &best.x,
     );
+    // the link of a rebuilt side chain in the final model (with `ASN_LINK`)
+    if rescore.is_none() && asn["rebuilt"] == true && asn.get("link_refused").is_some() {
+        let link = asn_link_geometry(&fit);
+        asn["link"] = json!({"bond": link.0, "angle": link.1, "ok": link_ok(link)});
+    }
     let mut summary = json!({
         "recipe": recipe(),
         "anchor": site_residue,
@@ -2452,6 +2639,9 @@ fn fit_site(
         summary["floor"] = floor_record;
         summary["anomer_test"] = anomer_test;
         summary["link_polish"] = link_polish;
+    }
+    if link_fix && !asn_link_polish.is_null() {
+        summary["link_polish"] = asn_link_polish;
     }
     let extend = match &extension {
         Some(e) => extension_report(e),
