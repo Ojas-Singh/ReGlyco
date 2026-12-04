@@ -39,7 +39,9 @@
 //! or the angle at the link atom elsewhere (`link_error`). And the model never scores below the
 //! deposit (`PDBWIDE_DEPOSIT_FLOOR`, on for these sites, off for N-glycan sites as in the
 //! published run): when the selected fit's objective is above the deposit's on the same map, the
-//! deposited coordinates are the model, with the reason in `deposit_kept`.
+//! deposited coordinates are the model, with the reason in `deposit_kept`. A final model of a later
+//! stage (`PDBWIDE_FINAL`) is not held to it (`PDBWIDE_DEPOSIT_FLOOR_FINAL=1` does): that stage
+//! compares it with the deposit refined the same way.
 //!
 //! Output: `results.jsonl` (one line per site), and per site `<entry>/<name>.json` (the summary,
 //! the `site_report` of the final fit, every stage) and `<entry>/<name>.pdb` (the glycan alone).
@@ -1772,8 +1774,18 @@ fn fit_site(
     }
     // the model never scores below the deposit on the same map and objective (on for the anchors
     // other than Asn; PDBWIDE_DEPOSIT_FLOOR=0|1 switches it): otherwise the deposited coordinates are
-    // the model. A grown glycan is not compared with the deposit (it holds more residues).
-    let floor = number("PDBWIDE_DEPOSIT_FLOOR").map_or(!n_linked, |v| v != 0.0);
+    // the model. A grown glycan is not compared with the deposit (it holds more residues). Not in
+    // the rescore of a final model (PDBWIDE_DEPOSIT_FLOOR_FINAL=1 switches it on there): the stage
+    // that made it has compared it with the deposit refined the same way, on the same data (the
+    // X-ray stage: both through one servalcat run, per-site density correlation, R-free), and a
+    // model refined against the diffraction data and the deposit, which was too, differ on the
+    // omit map by about the noise (on 16 tuning sites the floor would have taken the raw deposit
+    // back at 9, by 0.1 to 2.4 units).
+    let floor = if rescore.is_some() {
+        number("PDBWIDE_DEPOSIT_FLOOR_FINAL").is_some_and(|v| v != 0.0)
+    } else {
+        number("PDBWIDE_DEPOSIT_FLOOR").map_or(!n_linked, |v| v != 0.0)
+    };
     let mut deposit_kept = Value::Null;
     if floor && added.is_empty() {
         let now = compare(&fit, &assessed);
