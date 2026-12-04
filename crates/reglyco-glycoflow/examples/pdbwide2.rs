@@ -39,7 +39,10 @@
 //! or the angle at the link atom elsewhere (`link_error`). And the model never scores below the
 //! deposit (`PDBWIDE_DEPOSIT_FLOOR`, on for these sites, off for N-glycan sites as in the
 //! published run): when the selected fit's objective is above the deposit's on the same map, the
-//! deposited coordinates are the model, with the reason in `deposit_kept`. A final model of a later
+//! deposited coordinates are the model, with the reason in `deposit_kept`. Before that, a selected
+//! pose that is not the deposit's and that the map likes less than the deposit (log-likelihood)
+//! gives way to the best basin from the deposited coordinates (`PDBWIDE_POSE_GUARD`, same
+//! defaults; `pose_kept`). A final model of a later
 //! stage (`PDBWIDE_FINAL`) is not held to it (`PDBWIDE_DEPOSIT_FLOOR_FINAL=1` does): that stage
 //! compares it with the deposit refined the same way.
 //!
@@ -1414,6 +1417,60 @@ fn fit_site(
             comparison[k] = was[k].clone();
         }
     }
+    // never leave the deposit for a pose the map likes less (the anchors other than Asn;
+    // PDBWIDE_POSE_GUARD=0|1 switches it): a selected basin that does not come from the
+    // deposited coordinates and explains the map less well than the deposit itself (log-likelihood
+    // on the same map) gives way to the best basin from the deposited coordinates. The engine's
+    // own rule (known_guard) compares with that basin, which the restraints may have moved off
+    // density the deposit holds with strained chemistry.
+    let pose_guard = number("PDBWIDE_POSE_GUARD").map_or(!n_linked, |v| v != 0.0);
+    let mut pose_kept = Value::Null;
+    if pose_guard && rescore.is_none() && !fit.outcome.basins[fit.outcome.best].from_known {
+        let loglik = |side: &Value| side["loglik"].as_f64();
+        let known = fit
+            .outcome
+            .order
+            .iter()
+            .copied()
+            .find(|&i| fit.outcome.basins[i].from_known);
+        if let (Some(model), Some(deposit), Some(k)) = (
+            loglik(&comparison["fit"]),
+            loglik(&comparison["deposit"]),
+            known,
+        ) && model < deposit
+        {
+            let t = Instant::now();
+            let rejected = json!({
+                "loglik": model, "objective": comparison["fit"]["objective"],
+                "rmsd": comparison["rmsd"], "deposit_loglik": deposit,
+            });
+            fit.outcome.best = k;
+            assessed = assess(&fit, &map, &fitter.options);
+            let c = compare(&fit, &assessed);
+            for key in [
+                "fit",
+                "density_fit",
+                "from_deposit",
+                "data_weight",
+                "ring_rmsd",
+                "rmsd",
+                "core_rmsd",
+                "per_residue_rmsd",
+            ] {
+                comparison[key] = c[key].clone();
+            }
+            let mut record = stage_record(
+                "deposited pose kept: the map likes the other pose less than the deposit",
+                &sequence,
+                &fit,
+                &assessed,
+                t.elapsed().as_secs_f64(),
+            );
+            record["rejected"] = rejected.clone();
+            stages.push(record);
+            pose_kept = rejected;
+        }
+    }
     // 3. a cis amide the fit could not turn on the deposited side chain: the side chain rebuilt
     // under the glycan, kept when the link is then trans, the glycan stays in its pose and the
     // map holds the glycan and the side chain as well as before
@@ -2074,6 +2131,7 @@ fn fit_site(
         "anchor": site_residue,
         "link": link,
         "deposit_kept": deposit_kept,
+        "pose_kept": pose_kept,
         "fit_preset": preset.name(),
         "deposited": deposited_sequence,
         "deposited_residues": deposit_paths.len(),
