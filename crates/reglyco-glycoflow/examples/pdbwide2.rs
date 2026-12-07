@@ -1860,23 +1860,53 @@ fn fit_site(
                 .on(p);
                 let pose = pose_from_atoms(p, |i| start.x[i], &b.pose);
                 let x0 = hybrid(p, &p.place(&pose), &start);
+                // the refinement from the deposit, and the deposit itself with its covalent geometry
+                // and the link repaired in place (every deposited atom held at 0.1 A): at weight 1 the
+                // refinement can leave a deposit the map holds for a conformation the prior prefers
+                // (3ZNL D:154, X-ray 2.5 A: log-likelihood 19.0 deposit, 7.9 refined from it)
                 let d = cartesian_refine(p, &x0, pose.template, link_steps, lr, &restraints);
-                let d_after = link_at(p, &d.x);
-                let d_ok = link_ok(d_after);
-                let better = d_ok && (!kept || d.terms.loglik > c.terms.loglik);
-                link_polish["from_deposit"] = json!({
-                    "bond_after": d_after.0, "angle_after": d_after.1,
-                    "loglik_after": d.terms.loglik, "objective_after": d.terms.total,
-                    "restraint_after": d.e_restraint, "taken": better,
-                });
-                if better {
-                    c = d;
-                    after = d_after;
+                let sd: Vec<f64> = start
+                    .x
+                    .iter()
+                    .map(|k| if k.is_some() { 0.1 } else { f64::INFINITY })
+                    .collect();
+                let xr = Restraints::new(p, pose.template, &restraints).regularise(
+                    &x0,
+                    &vec![true; x0.len()],
+                    &sd,
+                );
+                let r = cartesian_refine(p, &xr, pose.template, 0, lr, &restraints);
+                let mut record = |label: &str, f: &reglyco_glycoflow::cartesian::CartesianFit| {
+                    let l = link_at(p, &f.x);
+                    link_polish[label] = json!({
+                        "bond_after": l.0, "angle_after": l.1, "loglik_after": f.terms.loglik,
+                        "objective_after": f.terms.total, "restraint_after": f.e_restraint,
+                        "taken": false,
+                    });
+                    l
+                };
+                let d_after = record("from_deposit", &d);
+                let r_after = record("deposit_regularised", &r);
+                // the deposit's candidates in the model's place where the map likes them better
+                // (the runner's rule between a pose from the deposit and another: known_guard 0)
+                let mut best: Option<(&str, (f64, f64))> = None;
+                let mut best_loglik = if kept { c.terms.loglik } else { f64::NEG_INFINITY };
+                for (label, f, l) in [("from_deposit", &d, d_after), ("deposit_regularised", &r, r_after)] {
+                    if link_ok(l) && f.terms.loglik > best_loglik {
+                        best_loglik = f.terms.loglik;
+                        best = Some((label, l));
+                    }
+                }
+                if let Some((label, l)) = best {
+                    c = if label == "from_deposit" { d } else { r };
+                    after = l;
                     kept = true;
+                    link_polish[label]["taken"] = json!(true);
                     link_polish["bond_after"] = json!(after.0);
                     link_polish["angle_after"] = json!(after.1);
                     link_polish["loglik_after"] = json!(c.terms.loglik);
                     link_polish["kept"] = json!(true);
+                    link_polish["taken"] = json!(label);
                 }
             }
             if kept {
