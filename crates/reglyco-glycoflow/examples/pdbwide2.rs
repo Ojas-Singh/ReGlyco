@@ -1542,9 +1542,17 @@ fn fit_site(
                         .map(of)
                         .collect()
                 };
+                // "where the map does not decide": the refit explains the map about as well as the
+                // fit on the deposited side chain (`holds`); without it a refit 13 log-likelihood
+                // units lower was taken at a root the support test called weak (6CHF B:297, IgG1 Fc
+                // N297 at 2.4 A: the glycan 4.5 A from the deposit). PDBWIDE_ASN_CHEMISTRY_HOLDS=0: v2asn.
+                let map_silent = !link_fix
+                    || holds
+                    || number("PDBWIDE_ASN_CHEMISTRY_HOLDS").is_some_and(|v| v == 0.0);
                 let valid_but_link = trans
                     && (force
                         || (kept
+                            && map_silent
                             && !loses_density(
                                 &held(&assessed.density),
                                 &held(&r_assessed.density),
