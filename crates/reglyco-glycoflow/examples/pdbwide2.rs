@@ -1430,7 +1430,11 @@ fn fit_site(
         let force = number("PDBWIDE_ASN_FORCE").is_some_and(|f| f != 0.0);
         let mut link_refused = 0usize;
         // the rings of a refit (`AsnRing`): those off their chair that were on it in the fit before
-        let ring_rule = if link_fix { AsnRing::from_env()? } else { AsnRing::Off };
+        let ring_rule = if link_fix {
+            AsnRing::from_env()?
+        } else {
+            AsnRing::Off
+        };
         let mut ring_refused = 0usize;
         let ring_tokens: BTreeMap<String, String> = sequence_paths(&sequence)?
             .into_iter()
@@ -1567,7 +1571,8 @@ fn fit_site(
                     "seconds": t.elapsed().as_secs_f64(),
                 });
                 if link_fix {
-                    record["link"] = json!({"bond": link.0, "angle": link.1, "ok": linked_but_ring});
+                    record["link"] =
+                        json!({"bond": link.0, "angle": link.1, "ok": linked_but_ring});
                     // taken (or valid) but for its link
                     if !linked_but_ring && (taken_but_link || valid_but_link) {
                         link_refused += 1;
@@ -1861,10 +1866,19 @@ fn fit_site(
                 && number("PDBWIDE_LINK_FROM_DEPOSIT").is_none_or(|v| v != 0.0)
             {
                 let p = &fit.problem;
+                // the deposit as the first fit started from it: a residue with a corrected anomer or
+                // linkage, or with a distorted ring, takes only its place from its atoms (its ring the
+                // template's chair), and a cis N-acetyl group is left out
                 let start = KnownAtoms {
                     atoms: deposited_atoms.clone(),
-                    rigid: BTreeSet::new(),
+                    rigid: corrected
+                        .changed
+                        .iter()
+                        .map(|c| c.0.clone())
+                        .chain(corrected.relinked.iter().map(|c| c.1.clone()))
+                        .collect(),
                 }
+                .without(&errors)
                 .on(p);
                 let pose = pose_from_atoms(p, |i| start.x[i], &b.pose);
                 let x0 = hybrid(p, &p.place(&pose), &start);
@@ -1874,9 +1888,9 @@ fn fit_site(
                 // (3ZNL D:154, X-ray 2.5 A: log-likelihood 19.0 deposit, 7.9 refined from it)
                 let d = cartesian_refine(p, &x0, pose.template, link_steps, lr, &restraints);
                 let sd: Vec<f64> = start
-                    .x
+                    .exact
                     .iter()
-                    .map(|k| if k.is_some() { 0.1 } else { f64::INFINITY })
+                    .map(|&e| if e { 0.1 } else { f64::INFINITY })
                     .collect();
                 let xr = Restraints::new(p, pose.template, &restraints).regularise(
                     &x0,
@@ -1897,10 +1911,46 @@ fn fit_site(
                 let r_after = record("deposit_regularised", &r);
                 // the deposit's candidates in the model's place where the map likes them better
                 // (the runner's rule between a pose from the deposit and another: known_guard 0)
+                // and none of them brings back an error of the deposit's geometry (a ring off its
+                // chair, a cis N-acetyl group) that the model does not have
+                let tokens: BTreeMap<String, String> = sequence_paths(&sequence)?
+                    .into_iter()
+                    .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
+                    .collect();
+                let faults = |x: &[V3]| -> BTreeSet<String> {
+                    geometry_errors(&KnownAtoms::of_fit(p, x, None), &tokens)
+                        .into_iter()
+                        .map(|(path, e)| match e {
+                            GeometryError::Ring(_) => format!("ring {path}"),
+                            GeometryError::Acetyl(_) => format!("acetyl {path}"),
+                        })
+                        .collect()
+                };
+                let model_faults = faults(&c.x);
+                // nor costs the objective more than alt_margin: the regularised deposit is not refined
+                // against the contacts, and a small gain in the map is no reason to take a clash (7V82
+                // A:122: log-likelihood +0.1, objective 5.9 -> 315)
+                let (model_total, margin) = (c.terms.total, fitter.options.fit.alt_margin);
                 let mut best: Option<(&str, (f64, f64))> = None;
-                let mut best_loglik = if kept { c.terms.loglik } else { f64::NEG_INFINITY };
-                for (label, f, l) in [("from_deposit", &d, d_after), ("deposit_regularised", &r, r_after)] {
-                    if link_ok(l) && f.terms.loglik > best_loglik {
+                let mut best_loglik = if kept {
+                    c.terms.loglik
+                } else {
+                    f64::NEG_INFINITY
+                };
+                for (label, f, l) in [
+                    ("from_deposit", &d, d_after),
+                    ("deposit_regularised", &r, r_after),
+                ] {
+                    let new_faults: Vec<String> =
+                        faults(&f.x).difference(&model_faults).cloned().collect();
+                    if !new_faults.is_empty() {
+                        link_polish[label]["errors"] = json!(new_faults);
+                        continue;
+                    }
+                    if link_ok(l)
+                        && f.terms.loglik > best_loglik
+                        && f.terms.total <= model_total + margin
+                    {
                         best_loglik = f.terms.loglik;
                         best = Some((label, l));
                     }
