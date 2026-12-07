@@ -725,6 +725,50 @@ const ASN_LINK: LinkRestraint = LinkRestraint {
 /// left outside is refined once more with the link held (step 6), and flagged if it stays outside.
 const ASN_LINK_BOND: (f64, f64) = (1.30, 1.65);
 const ASN_LINK_ANGLE: (f64, f64) = (108.0, 138.0);
+/// Standard deviation (degrees) of the ring torsions in the refits of a rebuilt side chain when the
+/// rings are held there (`PDBWIDE_ASN_RING=hold|both`): as stiff as the link they work against.
+const ASN_RING_SD: f64 = 2.0;
+
+/// What a refit of a rebuilt side chain may do to the rings (`PDBWIDE_ASN_RING`). With the link
+/// held as a bond, an angle and a stiff link torsion, a glycan moved under the side chain took the
+/// strain into the root ring (Cremer-Pople theta 30-35 deg at 179 sites of v2asn, the bend at C1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsnRing {
+    /// a refit with a ring off its chair that the fit before had on it is not taken (the default)
+    Refuse,
+    /// the rings held at `ASN_RING_SD` in the refits
+    Hold,
+    /// both
+    Both,
+    /// neither (v2asn)
+    Off,
+}
+
+impl AsnRing {
+    fn from_env() -> Result<Self, Error> {
+        Ok(match std::env::var("PDBWIDE_ASN_RING").as_deref() {
+            Err(_) | Ok("refuse") => Self::Refuse,
+            Ok("hold") => Self::Hold,
+            Ok("both") => Self::Both,
+            Ok("off") => Self::Off,
+            Ok(other) => return Err(format!("PDBWIDE_ASN_RING: {other}?").into()),
+        })
+    }
+    fn holds(self) -> bool {
+        matches!(self, Self::Hold | Self::Both)
+    }
+    fn refuses(self) -> bool {
+        matches!(self, Self::Refuse | Self::Both)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::Hold => "hold",
+            Self::Both => "both",
+            Self::Off => "off",
+        }
+    }
+}
 
 /// ND2-C1 (A) and CG-ND2-C1 (degrees) of the selected model of a fit (C1 of the root against the
 /// link atom and A1 of its site, which are the rebuilt ones in a fit on a rebuilt side chain).
@@ -1831,6 +1875,24 @@ fn fit_site(
         // a trans link also where the residues the map supports pay for it (1; off by default)
         let force = number("PDBWIDE_ASN_FORCE").is_some_and(|f| f != 0.0);
         let mut link_refused = 0usize;
+        // the rings of a refit (`AsnRing`): those off their chair that were on it in the fit before
+        let ring_rule = if link_fix { AsnRing::from_env()? } else { AsnRing::Off };
+        let mut ring_refused = 0usize;
+        let ring_tokens: BTreeMap<String, String> = sequence_paths(&sequence)?
+            .into_iter()
+            .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
+            .collect();
+        let off_chair = |f: &SiteFit| -> BTreeMap<String, f64> {
+            let x = &f.outcome.basins[f.outcome.best].x;
+            geometry_errors(&KnownAtoms::of_fit(&f.problem, x, None), &ring_tokens)
+                .into_iter()
+                .filter_map(|(path, e)| match e {
+                    GeometryError::Ring(t) => Some((path, t)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let off_before = off_chair(&fit);
         let at = |name: &str| atom_at(&structure, &residue, name);
         let old = [at("CG"), at("OD1"), at("ND2")];
         let level = |x: &[V3]| assessed.levels.as_ref().and_then(|l| l.fraction(&map, x));
@@ -1875,6 +1937,9 @@ fn fit_site(
                 if link_fix {
                     trial.options.fit.restraints.link = Some(ASN_LINK);
                 }
+                if ring_rule.holds() {
+                    trial.options.fit.restraints.sd_ring = ASN_RING_SD;
+                }
                 let x = if moved {
                     trial.options.problem.amide_sd_deg = amide_sd;
                     under = moved_under(x, &fit.problem.keep, fit.problem.c1, side.c1);
@@ -1904,6 +1969,14 @@ fn fit_site(
                 // and the link is a link: bond and angle at ND2 near their ideal values
                 let link = asn_link_geometry(&r_fit);
                 let linked = !link_fix || link_ok(link);
+                // and no ring has left its chair for it (`AsnRing`)
+                let off: BTreeMap<String, f64> = off_chair(&r_fit)
+                    .into_iter()
+                    .filter(|(p, _)| !off_before.contains_key(p))
+                    .collect();
+                let chairs = !ring_rule.refuses() || off.is_empty();
+                let linked_but_ring = linked;
+                let linked = linked && chairs;
                 let taken_but_link = trans && dense && ((holds && stays) || safe);
                 let accepted = taken_but_link && linked;
                 // the residues the map supports keep their density, the others may lose it
@@ -1915,9 +1988,17 @@ fn fit_site(
                         .map(of)
                         .collect()
                 };
+                // "where the map does not decide": the refit explains the map about as well as the
+                // fit on the deposited side chain (`holds`); without it a refit 13 log-likelihood
+                // units lower was taken at a root the support test called weak (6CHF B:297, IgG1 Fc
+                // N297 at 2.4 A: the glycan 4.5 A from the deposit). PDBWIDE_ASN_CHEMISTRY_HOLDS=0: v2asn.
+                let map_silent = !link_fix
+                    || holds
+                    || number("PDBWIDE_ASN_CHEMISTRY_HOLDS").is_some_and(|v| v == 0.0);
                 let valid_but_link = trans
                     && (force
                         || (kept
+                            && map_silent
                             && !loses_density(
                                 &held(&assessed.density),
                                 &held(&r_assessed.density),
@@ -1932,10 +2013,17 @@ fn fit_site(
                     "seconds": t.elapsed().as_secs_f64(),
                 });
                 if link_fix {
-                    record["link"] = json!({"bond": link.0, "angle": link.1, "ok": linked});
+                    record["link"] = json!({"bond": link.0, "angle": link.1, "ok": linked_but_ring});
                     // taken (or valid) but for its link
-                    if !linked && (taken_but_link || valid_but_link) {
+                    if !linked_but_ring && (taken_but_link || valid_but_link) {
                         link_refused += 1;
+                    }
+                    if ring_rule != AsnRing::Off {
+                        // rings off their chair in the refit (theta, deg) that the fit before had on it
+                        record["rings_off"] = json!(off);
+                        if linked_but_ring && !chairs && (taken_but_link || valid_but_link) {
+                            ring_refused += 1;
+                        }
                     }
                 }
                 tried.push(record);
@@ -1982,6 +2070,11 @@ fn fit_site(
         if link_fix {
             // the trials refused for their link alone
             asn["link_refused"] = json!(link_refused);
+            if ring_rule != AsnRing::Off {
+                // the rule on the rings, and the trials refused for a ring alone
+                asn["ring_rule"] = json!(ring_rule.name());
+                asn["ring_refused"] = json!(ring_refused);
+            }
         }
         if let Some((side, rebuilt, r_fit, r_assessed, new_level, options, _)) = taken {
             rebuilt_protein = rebuilt;
@@ -2239,6 +2332,15 @@ fn fit_site(
     // 1, and taken when its link is then within; still outside, it is flagged below
     let mut asn_link_polish = Value::Null;
     let asn_link_steps = number("PDBWIDE_LINK_STEPS").map_or(1200, |v| v as usize);
+    // the deposit's link: its root's C1 on the deposited side chain
+    let deposit_link = {
+        let at = |name: &str| atom_at(&structure, &residue, name);
+        let c1 = deposited_atoms.get(&("r".to_string(), "C1".to_string()));
+        match (at("CG"), at("ND2"), c1) {
+            (Some(cg), Some(nd2), Some(c1)) => Some(link_of(cg, nd2, *c1)),
+            _ => None,
+        }
+    };
     if link_fix && rescore.is_none() && asn_link_steps > 0 {
         let link = asn_link_geometry(&fit);
         if let Some((measure, value)) = asn_link_error(link) {
@@ -2248,7 +2350,7 @@ fn fit_site(
             let mut restraints = fitter.options.fit.restraints;
             restraints.link = Some(ASN_LINK);
             let lr = fitter.options.fit.cartesian_lr;
-            let c = cartesian_refine(
+            let mut c = cartesian_refine(
                 &fit.problem,
                 &b.x,
                 b.template,
@@ -2256,8 +2358,8 @@ fn fit_site(
                 lr,
                 &restraints,
             );
-            let after = link_at(&fit.problem, &c.x);
-            let kept = link_ok(after);
+            let mut after = link_at(&fit.problem, &c.x);
+            let mut kept = link_ok(after);
             asn_link_polish = json!({
                 "error": {"measure": measure, "value": value}, "steps": asn_link_steps,
                 "bond_before": link.0, "angle_before": link.1,
@@ -2265,6 +2367,74 @@ fn fit_site(
                 "loglik_before": b.terms.loglik, "loglik_after": c.terms.loglik,
                 "kept": kept,
             });
+            // the same refinement from the deposited coordinates, where the deposit's own link
+            // (on the deposited side chain) is within the range: refined from a model whose link
+            // is far off, the held link can swing the glycan off a deposit that had it right (v2asn:
+            // 190 sites with a valid deposit link ended more than 2 log-likelihood units below the
+            // deposit, a single GlcNAc 2.3 A from it). Taken when the map likes it better.
+            let rebuilt_now = asn["rebuilt"] == true;
+            let deposit_ok = deposit_link.is_some_and(link_ok);
+            if !rebuilt_now
+                && deposit_ok
+                && number("PDBWIDE_LINK_FROM_DEPOSIT").is_none_or(|v| v != 0.0)
+            {
+                let p = &fit.problem;
+                let start = KnownAtoms {
+                    atoms: deposited_atoms.clone(),
+                    rigid: BTreeSet::new(),
+                }
+                .on(p);
+                let pose = pose_from_atoms(p, |i| start.x[i], &b.pose);
+                let x0 = hybrid(p, &p.place(&pose), &start);
+                // the refinement from the deposit, and the deposit itself with its covalent geometry
+                // and the link repaired in place (every deposited atom held at 0.1 A): at weight 1 the
+                // refinement can leave a deposit the map holds for a conformation the prior prefers
+                // (3ZNL D:154, X-ray 2.5 A: log-likelihood 19.0 deposit, 7.9 refined from it)
+                let d = cartesian_refine(p, &x0, pose.template, asn_link_steps, lr, &restraints);
+                let sd: Vec<f64> = start
+                    .x
+                    .iter()
+                    .map(|k| if k.is_some() { 0.1 } else { f64::INFINITY })
+                    .collect();
+                let xr = Restraints::new(p, pose.template, &restraints).regularise(
+                    &x0,
+                    &vec![true; x0.len()],
+                    &sd,
+                );
+                let r = cartesian_refine(p, &xr, pose.template, 0, lr, &restraints);
+                let mut record = |label: &str, f: &reglyco_glycoflow::cartesian::CartesianFit| {
+                    let l = link_at(p, &f.x);
+                    asn_link_polish[label] = json!({
+                        "bond_after": l.0, "angle_after": l.1, "loglik_after": f.terms.loglik,
+                        "objective_after": f.terms.total, "restraint_after": f.e_restraint,
+                        "taken": false,
+                    });
+                    l
+                };
+                let d_after = record("from_deposit", &d);
+                let r_after = record("deposit_regularised", &r);
+                // the deposit's candidates in the model's place where the map likes them better
+                // (the runner's rule between a pose from the deposit and another: known_guard 0)
+                let mut best: Option<(&str, (f64, f64))> = None;
+                let mut best_loglik = if kept { c.terms.loglik } else { f64::NEG_INFINITY };
+                for (label, f, l) in [("from_deposit", &d, d_after), ("deposit_regularised", &r, r_after)] {
+                    if link_ok(l) && f.terms.loglik > best_loglik {
+                        best_loglik = f.terms.loglik;
+                        best = Some((label, l));
+                    }
+                }
+                if let Some((label, l)) = best {
+                    c = if label == "from_deposit" { d } else { r };
+                    after = l;
+                    kept = true;
+                    asn_link_polish[label]["taken"] = json!(true);
+                    asn_link_polish["bond_after"] = json!(after.0);
+                    asn_link_polish["angle_after"] = json!(after.1);
+                    asn_link_polish["loglik_after"] = json!(c.terms.loglik);
+                    asn_link_polish["kept"] = json!(true);
+                    asn_link_polish["taken"] = json!(label);
+                }
+            }
             if kept {
                 let p = &fit.problem;
                 let pose = pose_from_atoms(p, |i| Some(c.x[i]), &fit.outcome.basins[best].pose);
@@ -2646,15 +2816,7 @@ fn fit_site(
         if let Some((measure, value)) = asn_link_error(model) {
             fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
         }
-        let at = |name: &str| atom_at(&structure, &residue, name);
-        let deposit = match (
-            at("CG"),
-            at("ND2"),
-            deposited_atoms.get(&("r".to_string(), "C1".to_string())),
-        ) {
-            (Some(cg), Some(nd2), Some(c1)) => Some(link_of(cg, nd2, *c1)),
-            _ => None,
-        };
+        let deposit = deposit_link;
         link = json!({
             "anchor": "ASN", "atoms": ["CB", "CG", "ND2"], "anomeric": "C1",
             "ideal": {"bond": fit.problem.bond, "angle": fit.problem.angle.to_degrees()},
