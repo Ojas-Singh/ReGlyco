@@ -698,6 +698,9 @@ const ASN_LINK_ANGLE: (f64, f64) = (108.0, 138.0);
 /// Standard deviation (degrees) of the ring torsions in the refits of a rebuilt side chain when the
 /// rings are held there (`PDBWIDE_ASN_RING=hold|both`): as stiff as the link they work against.
 const ASN_RING_SD: f64 = 2.0;
+/// A ring of a rebuild refit is off its chair beyond this (Cremer-Pople theta from the chair,
+/// degrees) when the fit before had it within: the refit is refused (`AsnRing::refuses`).
+const ASN_RING_THETA: f64 = 20.0;
 
 /// What a refit of a rebuilt side chain may do to the rings (`PDBWIDE_ASN_RING`). With the link
 /// held as a bond, an angle and a stiff link torsion, a glycan moved under the side chain took the
@@ -1463,13 +1466,20 @@ fn fit_site(
             .into_iter()
             .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
             .collect();
+        // a ring counts as off its chair here beyond ASN_RING_THETA (Cremer-Pople theta from the
+        // chair, PDBWIDE_ASN_RING_THETA), stricter than the run's ring check (CHAIR_TOLERANCE 30):
+        // the half-chairs and envelopes the held link left at 24-30 deg (4H5, 4E) are refused too
+        let ring_theta = number("PDBWIDE_ASN_RING_THETA").unwrap_or(ASN_RING_THETA);
         let off_chair = |f: &SiteFit| -> BTreeMap<String, f64> {
             let x = &f.outcome.basins[f.outcome.best].x;
-            geometry_errors(&KnownAtoms::of_fit(&f.problem, x, None), &ring_tokens)
-                .into_iter()
-                .filter_map(|(path, e)| match e {
-                    GeometryError::Ring(t) => Some((path, t)),
-                    _ => None,
+            let atoms = KnownAtoms::of_fit(&f.problem, x, None);
+            ring_tokens
+                .iter()
+                .filter_map(|(path, token)| {
+                    atoms
+                        .chair_deviation(path, token)
+                        .filter(|t| *t > ring_theta)
+                        .map(|t| (path.clone(), t))
                 })
                 .collect()
         };
