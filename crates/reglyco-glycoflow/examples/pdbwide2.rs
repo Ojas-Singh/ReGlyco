@@ -2953,11 +2953,9 @@ fn fit_site(
         }
         // the configuration at C1 that ND2 makes, against the root's label: an error of kind anomer
         // (`measure` link, `fit` the configuration the coordinates have), as at the other anchors
-        if let Some((volume, ok)) = root_face(&fit.problem, &best.x, &root_label) {
-            if !ok {
-                let other = if root_label.ends_with('b') { "a" } else { "b" };
-                fit_errors.push(json!({"path": "r", "kind": "anomer", "measure": "link", "fit": other, "volume": volume}));
-            }
+        if let Some((volume, false)) = root_face(&fit.problem, &best.x, &root_label) {
+            let other = if root_label.ends_with('b') { "a" } else { "b" };
+            fit_errors.push(json!({"path": "r", "kind": "anomer", "measure": "link", "fit": other, "volume": volume}));
         }
         let deposit = deposit_link;
         link = json!({
