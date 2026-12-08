@@ -701,6 +701,10 @@ const ASN_RING_SD: f64 = 2.0;
 /// A ring of a rebuild refit is off its chair beyond this (Cremer-Pople theta from the chair,
 /// degrees) when the fit before had it within: the refit is refused (`AsnRing::refuses`).
 const ASN_RING_THETA: f64 = 20.0;
+/// The largest loss of log-likelihood a rebuild refit may cost against the fit on the deposited
+/// side chain (the likelihood-ratio bound for one parameter at p = 0.05, as the floor of the other
+/// anchors), besides no residue in density losing more than DENSITY_LOSS of it.
+const ASN_NEVER_WORSE: f64 = 2.0;
 
 /// What a refit of a rebuilt side chain may do to the rings (`PDBWIDE_ASN_RING`). With the link
 /// held as a bond, an angle and a stiff link torsion, a glycan moved under the side chain took the
@@ -1489,6 +1493,12 @@ fn fit_site(
         let face_rule = link_fix && number("PDBWIDE_ASN_FACE").is_none_or(|v| v != 0.0);
         let root_token = ring_tokens.get("r").cloned().unwrap_or_default();
         let mut face_refused = 0usize;
+        // never worse than the fit on the deposited side chain: a rebuild refit may cost at most
+        // ASN_NEVER_WORSE of log-likelihood and no residue in density more than DENSITY_LOSS of its
+        // density (7UAP A:122, cryo-EM 2.8 A: 3.4 -> 0.8, the root's level 0.38 -> 0.01, both
+        // residues out of density); PDBWIDE_ASN_NEVER_WORSE (negative: off, as v2asn)
+        let nw_margin = number("PDBWIDE_ASN_NEVER_WORSE").unwrap_or(ASN_NEVER_WORSE);
+        let mut worse_refused = 0usize;
         let at = |name: &str| atom_at(&structure, &residue, name);
         let old = [at("CG"), at("OD1"), at("ND2")];
         let level = |x: &[V3]| assessed.levels.as_ref().and_then(|l| l.fraction(&map, x));
@@ -1576,7 +1586,11 @@ fn fit_site(
                 let linked_but_ring = linked;
                 let linked = linked && chairs && faced;
                 let taken_but_link = trans && dense && ((holds && stays) || safe);
-                let accepted = taken_but_link && linked;
+                let never_worse = !link_fix
+                    || nw_margin < 0.0
+                    || (loglik >= old_loglik - nw_margin
+                        && !loses_density(&assessed.density, &r_assessed.density));
+                let accepted = taken_but_link && linked && never_worse;
                 // the residues the map supports keep their density, the others may lose it
                 let supported = assessed.supported();
                 let held = |d: &BTreeMap<String, f64>| -> BTreeMap<String, f64> {
@@ -1601,7 +1615,7 @@ fn fit_site(
                                 &held(&assessed.density),
                                 &held(&r_assessed.density),
                             )));
-                let costs_nothing = valid_but_link && linked;
+                let costs_nothing = valid_but_link && linked && never_worse;
                 let mut record = json!({
                     "chi1": side.chi1, "chi2": side.chi2, "away": away, "psi": psi,
                     "loglik": loglik, "level": new_level, "stays": stays, "holds": holds,
@@ -1616,6 +1630,12 @@ fn fit_site(
                     // taken (or valid) but for its link
                     if !linked_but_ring && (taken_but_link || valid_but_link) {
                         link_refused += 1;
+                    }
+                    if nw_margin >= 0.0 {
+                        record["never_worse"] = json!(never_worse);
+                        if linked && !never_worse && (taken_but_link || valid_but_link) {
+                            worse_refused += 1;
+                        }
                     }
                     if let Some((volume, ok)) = face.filter(|_| face_rule) {
                         // the signed volume at C1 with the rebuilt ND2, and whether it is the root's label
@@ -1684,6 +1704,10 @@ fn fit_site(
             if face_rule {
                 // the trials refused for the configuration at C1 alone
                 asn["face_refused"] = json!(face_refused);
+            }
+            if nw_margin >= 0.0 {
+                // the trials refused because the map liked them less than the deposited side chain's fit
+                asn["worse_refused"] = json!(worse_refused);
             }
         }
         if let Some((side, rebuilt, r_fit, r_assessed, new_level, options, _)) = taken {
