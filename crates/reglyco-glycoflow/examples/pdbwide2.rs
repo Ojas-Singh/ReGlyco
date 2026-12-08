@@ -768,6 +768,29 @@ fn link_of(cg: V3, nd2: V3, c1: V3) -> (f64, f64) {
     (distance(c1, nd2), sine.atan2(dot).to_degrees())
 }
 
+/// The configuration at the anomeric carbon of the root as the link atom makes it: the signed
+/// volume (O5 - C1) . ((C2 - C1) x (link - C1)), positive for a beta-D (or alpha-L) root, and
+/// whether that is the root's label (`token`, e.g. DGlcpNAcb). A refit of a glycan moved under a
+/// rebuilt side chain can bond the link atom to C1 from the other face while the residue keeps its
+/// name: an alpha-configured GlcNAc labelled beta (v2asn: about 10% of the rebuilt sites; the
+/// bond, the angle and psi_N said nothing of it). None where an atom is missing.
+fn root_face(p: &SiteProblem, x: &[V3], token: &str) -> Option<(f64, bool)> {
+    let at = |name: &str| {
+        (0..p.n_atoms)
+            .find(|&i| p.glycan.res_paths[i] == "r" && p.glycan.atom_names[i] == name)
+            .map(|i| x[i])
+    };
+    let (c1, o5, c2) = (at("C1")?, at("O5")?, at("C2")?);
+    let link = p.anchor[2];
+    let d = |a: V3| [a[0] - c1[0], a[1] - c1[1], a[2] - c1[2]];
+    let (u, v, w) = (d(o5), d(c2), d(link));
+    let volume = u[0] * (v[1] * w[2] - v[2] * w[1])
+        + u[1] * (v[2] * w[0] - v[0] * w[2])
+        + u[2] * (v[0] * w[1] - v[1] * w[0]);
+    let positive = token.starts_with('D') == token.ends_with('b');
+    Some((volume, (volume > 0.0) == positive))
+}
+
 /// Whether a link (`link_geometry`) is within `ASN_LINK_BOND` and `ASN_LINK_ANGLE`.
 fn link_ok(link: (f64, f64)) -> bool {
     asn_link_error(link).is_none()
@@ -1451,6 +1474,11 @@ fn fit_site(
                 .collect()
         };
         let off_before = off_chair(&fit);
+        // the configuration at C1 that the link atom makes (`root_face`): a refit that bonds the
+        // rebuilt ND2 to the other face of the root is not taken (PDBWIDE_ASN_FACE=0: v2asn)
+        let face_rule = link_fix && number("PDBWIDE_ASN_FACE").is_none_or(|v| v != 0.0);
+        let root_token = ring_tokens.get("r").cloned().unwrap_or_default();
+        let mut face_refused = 0usize;
         let at = |name: &str| atom_at(&structure, &residue, name);
         let old = [at("CG"), at("OD1"), at("ND2")];
         let level = |x: &[V3]| assessed.levels.as_ref().and_then(|l| l.fraction(&map, x));
@@ -1533,8 +1561,10 @@ fn fit_site(
                     .filter(|(p, _)| !off_before.contains_key(p))
                     .collect();
                 let chairs = !ring_rule.refuses() || off.is_empty();
+                let face = root_face(&r_fit.problem, &b.x, &root_token);
+                let faced = !face_rule || face.is_none_or(|(_, ok)| ok);
                 let linked_but_ring = linked;
-                let linked = linked && chairs;
+                let linked = linked && chairs && faced;
                 let taken_but_link = trans && dense && ((holds && stays) || safe);
                 let accepted = taken_but_link && linked;
                 // the residues the map supports keep their density, the others may lose it
@@ -1576,6 +1606,13 @@ fn fit_site(
                     // taken (or valid) but for its link
                     if !linked_but_ring && (taken_but_link || valid_but_link) {
                         link_refused += 1;
+                    }
+                    if let Some((volume, ok)) = face.filter(|_| face_rule) {
+                        // the signed volume at C1 with the rebuilt ND2, and whether it is the root's label
+                        record["face"] = json!({"volume": volume, "ok": ok});
+                        if linked_but_ring && chairs && !ok && (taken_but_link || valid_but_link) {
+                            face_refused += 1;
+                        }
                     }
                     if ring_rule != AsnRing::Off {
                         // rings off their chair in the refit (theta, deg) that the fit before had on it
@@ -1633,6 +1670,10 @@ fn fit_site(
                 // the rule on the rings, and the trials refused for a ring alone
                 asn["ring_rule"] = json!(ring_rule.name());
                 asn["ring_refused"] = json!(ring_refused);
+            }
+            if face_rule {
+                // the trials refused for the configuration at C1 alone
+                asn["face_refused"] = json!(face_refused);
             }
         }
         if let Some((side, rebuilt, r_fit, r_assessed, new_level, options, _)) = taken {
@@ -1834,6 +1875,15 @@ fn fit_site(
             _ => None,
         }
     };
+    // the label of the root, for the configuration at C1 (`root_face`)
+    let root_label: String = sequence_paths(&sequence)?
+        .get("r")
+        .map(|(token, anomer)| format!("{token}{anomer}"))
+        .unwrap_or_default();
+    let face_check = link_fix && number("PDBWIDE_ASN_FACE").is_none_or(|v| v != 0.0);
+    let face_ok = |p: &SiteProblem, x: &[V3]| {
+        !face_check || root_face(p, x, &root_label).is_none_or(|(_, ok)| ok)
+    };
     if link_fix && rescore.is_none() && link_steps > 0 {
         let link = link_geometry(&fit);
         if let Some((measure, value)) = asn_link_error(link) {
@@ -1846,7 +1896,7 @@ fn fit_site(
             let mut c =
                 cartesian_refine(&fit.problem, &b.x, b.template, link_steps, lr, &restraints);
             let mut after = link_at(&fit.problem, &c.x);
-            let mut kept = link_ok(after);
+            let mut kept = link_ok(after) && face_ok(&fit.problem, &c.x);
             link_polish = json!({
                 "error": {"measure": measure, "value": value}, "steps": link_steps,
                 "bond_before": link.0, "angle_before": link.1,
@@ -1948,6 +1998,7 @@ fn fit_site(
                         continue;
                     }
                     if link_ok(l)
+                        && face_ok(p, &f.x)
                         && f.terms.loglik > best_loglik
                         && f.terms.total <= model_total + margin
                     {
@@ -2128,6 +2179,14 @@ fn fit_site(
         let model = link_at(&fit.problem, &best.x);
         if let Some((measure, value)) = asn_link_error(model) {
             fit_errors.push(json!({"path": "r", "kind": "link", "measure": measure, "fit": value}));
+        }
+        // the configuration at C1 that ND2 makes, against the root's label: an error of kind anomer
+        // (`measure` link, `fit` the configuration the coordinates have), as at the other anchors
+        if let Some((volume, ok)) = root_face(&fit.problem, &best.x, &root_label) {
+            if !ok {
+                let other = if root_label.ends_with('b') { "a" } else { "b" };
+                fit_errors.push(json!({"path": "r", "kind": "anomer", "measure": "link", "fit": other, "volume": volume}));
+            }
         }
         let deposit = deposit_link;
         link = json!({
