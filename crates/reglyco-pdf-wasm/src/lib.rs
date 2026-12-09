@@ -329,7 +329,12 @@ fn layout(bundle: &Value) -> Vec<Option<Vec<Cell>>> {
     } else {
         seed
     };
-    if let Some(seed) = seed.as_u64() {
+    // Only a search has a seed worth quoting.
+    if matches!(
+        field(bundle, &["workflow"]),
+        "uniprot" | "site_build" | "ensemble"
+    ) && let Some(seed) = seed.as_u64()
+    {
         detail("Seed", seed.to_string());
     }
     detail("Engine", field(report, &["engineVersion"]).into());
@@ -499,6 +504,7 @@ mod tests {
         );
         assert!(pdf.contains("(0.14 \\305)"));
         assert!(pdf.contains("kept its pose: the asparagine has no neighbouring residue"));
+        assert!(!pdf.contains("(Seed)"));
     }
 
     #[test]
