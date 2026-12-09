@@ -18,8 +18,8 @@ use reglyco_density::site_likelihood::{
 };
 
 use crate::cartesian::{
-    CartesianFit, DataWeight, RestraintOptions, Restraints, cartesian_refine, cartesian_refine_all,
-    cartesian_refine_batch, refine_weighted_up,
+    CartesianFit, DataWeight, LinkRestraint, RestraintOptions, Restraints, cartesian_refine,
+    cartesian_refine_all, cartesian_refine_batch, refine_weighted_up,
 };
 use crate::counter::CounterSnapshot;
 use crate::error::{Result, invalid};
@@ -1004,6 +1004,11 @@ fn fit_site_steps(
                         sd_volume: r.sd_volume / factor.sqrt(),
                         sd_ring: r.sd_ring / factor.sqrt(),
                         sd_amide: r.sd_amide / factor.sqrt(),
+                        link: r.link.map(|l| LinkRestraint {
+                            sd_bond: l.sd_bond / factor.sqrt(),
+                            sd_angle: l.sd_angle / factor.sqrt(),
+                            ..l
+                        }),
                     };
                     let pass = format!("escalation x{factor}");
                     let up = cartesian_refine_batch(
