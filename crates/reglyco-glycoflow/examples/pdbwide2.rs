@@ -157,6 +157,28 @@ impl Assessed {
     }
 }
 
+/// A site list of round 3: the JSON file named by the environment variable `var`, an object keyed by
+/// site name (the sites to keep as deposited, with the reason; the added residues a site may not
+/// grow, as tree paths). Read once; a variable that is not set is an empty list.
+fn round3_list(var: &str) -> &'static BTreeMap<String, Value> {
+    use std::sync::{Mutex, OnceLock};
+    static LISTS: OnceLock<Mutex<BTreeMap<String, &'static BTreeMap<String, Value>>>> =
+        OnceLock::new();
+    let mut lists = LISTS.get_or_init(Default::default).lock().unwrap();
+    if let Some(list) = lists.get(var) {
+        return list;
+    }
+    let list: BTreeMap<String, Value> = std::env::var(var)
+        .ok()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let list: &'static BTreeMap<String, Value> = Box::leak(Box::new(list));
+    lists.insert(var.to_string(), list);
+    list
+}
+
 /// Share of its density a residue may lose to the growth of the glycan before the growth is refused.
 const DENSITY_LOSS: f64 = 0.2;
 
@@ -1425,7 +1447,31 @@ fn fit_site(
     // log-likelihood is higher by more than the tolerance and its objective is lower too;
     // otherwise the label stays.
     let mut anomer_test = Value::Null;
+    // round 3 (`PDBWIDE_KEEP_UNSUPPORTED=1`): a deposit none of whose residues the map holds, with no
+    // chemistry error, is the model as deposited: it is placed and assessed (no search), and the
+    // fit, which could only move residues the map says nothing about, is not run
+    let mut early: Option<(SiteFit, Assessed)> = None;
+    if rescore.is_none()
+        && number("PDBWIDE_KEEP_UNSUPPORTED").is_some_and(|v| v != 0.0)
+        && errors.is_empty()
+        && corrected.changed.is_empty()
+        && corrected.relinked.is_empty()
+        && mismatched.is_empty()
+        && let Ok((f, a)) = fitter.place_atoms(&corrected.sequence, &deposited_atoms, None)
+    {
+        let b = &f.outcome.basins[f.outcome.best];
+        let none_held = residue_paths(&f).iter().all(|p| {
+            !a.statistical.contains(p) && a.density.get(p).is_none_or(|d| *d < DENSITY_GATE)
+        });
+        let trans = !n_linked || b.pose.psi.to_degrees().abs() >= 90.0;
+        let link_ok = !n_linked || asn_link_error(link_at(&f.problem, &b.x)).is_none();
+        if none_held && trans && link_ok {
+            early = Some((f, a));
+        }
+    }
+    let early_kept = early.is_some();
     let (mut fit, mut assessed) = match rescore {
+        None if early.is_some() => early.take().expect("checked above"),
         None if !mismatched.is_empty() => {
             let label = fitter.fit(
                 &corrected.sequence,
@@ -1841,7 +1887,119 @@ fn fit_site(
     // density the deposit holds with strained chemistry.
     let pose_guard = number("PDBWIDE_POSE_GUARD").map_or(!n_linked, |v| v != 0.0);
     let mut pose_kept = Value::Null;
-    if pose_guard && rescore.is_none() && !fit.outcome.basins[fit.outcome.best].from_known {
+    // round 3, keep the deposited pose where the deposit is chemically clean: a site named by
+    // `PDBWIDE_KEEP_DEPOSIT` (a file of {site: reason}: the deposit explains the data better, from the
+    // validation), or, with `PDBWIDE_KEEP_UNSUPPORTED=1`, a site none of whose deposited residues the
+    // map holds (neither the support test nor the density gate). The model is then the best basin from
+    // the deposited coordinates (the deposit regularised in place, restrained to ideal geometry), the
+    // steps that move or add residues (3 to 6) are not run, and `keep_deposit` says why. A deposit with
+    // a chemistry error (a ring off its chair, a cis N-acetyl or amide, an anomer or core linkage the
+    // correction changes, a link outside its range) is not kept: the fit stays the model, and
+    // `keep_deposit` records the refusal.
+    let mut keep_deposit = Value::Null;
+    let mut forced = false;
+    if rescore.is_none() {
+        // a listed site: a reason, or {"reason", "unconditional": true} (kept whatever the deposit's chemistry)
+        let entry = round3_list("PDBWIDE_KEEP_DEPOSIT").get(name);
+        let listed = entry.and_then(|r| r.as_str().or_else(|| r["reason"].as_str()));
+        let unconditional = entry.is_some_and(|r| r["unconditional"] == true);
+        let unsupported = number("PDBWIDE_KEEP_UNSUPPORTED").is_some_and(|v| v != 0.0)
+            && deposit_paths.iter().all(|p| {
+                !assessed.statistical.contains(p)
+                    && assessed.density.get(p).is_none_or(|f| *f < DENSITY_GATE)
+            });
+        let reason = listed.or(unsupported.then_some("no deposited residue is held by the map"));
+        if early_kept {
+            comparison["from_deposit"] = json!(true);
+            keep_deposit = json!({
+                "reason": "no deposited residue is held by the map", "kept": true,
+                "shortcut": "the deposit placed and assessed, no search",
+            });
+            forced = true;
+        }
+        let known = fit
+            .outcome
+            .order
+            .iter()
+            .copied()
+            .find(|&i| fit.outcome.basins[i].from_known);
+        if let (Some(reason), Some(k), false) = (reason, known, early_kept) {
+            let mut why: Vec<String> = errors
+                .iter()
+                .map(|(p, e)| match e {
+                    GeometryError::Acetyl(_) => format!("acetyl {p}"),
+                    GeometryError::Ring(_) => format!("ring {p}"),
+                })
+                .collect();
+            why.extend(mismatched.iter().map(|p| format!("anomer {p}")));
+            why.extend(
+                corrected
+                    .changed
+                    .iter()
+                    .map(|c| format!("corrected {}", c.0)),
+            );
+            why.extend(
+                corrected
+                    .relinked
+                    .iter()
+                    .map(|c| format!("relinked {}", c.1)),
+            );
+            let cis = comparison["psi_n_deposit"]
+                .as_f64()
+                .is_some_and(|p| n_linked && p.abs() < 90.0);
+            if cis {
+                why.push("cis link at the asparagine".to_string());
+            }
+            if why.is_empty() && n_linked {
+                let kx = &fit.outcome.basins[k].x;
+                if let Some((measure, _)) = asn_link_error(link_at(&fit.problem, kx)) {
+                    why.push(format!("link {measure}"));
+                }
+            }
+            if why.is_empty() || unconditional {
+                let rejected = json!({
+                    "loglik": comparison["fit"]["loglik"], "objective": comparison["fit"]["objective"],
+                    "rmsd": comparison["rmsd"], "deposit_loglik": comparison["deposit"]["loglik"],
+                });
+                if fit.outcome.best != k {
+                    let t = Instant::now();
+                    fit.outcome.best = k;
+                    assessed = assess(&fit, &map, &fitter.options);
+                    let c = compare(&fit, &assessed);
+                    for key in [
+                        "fit",
+                        "density_fit",
+                        "from_deposit",
+                        "data_weight",
+                        "ring_rmsd",
+                        "rmsd",
+                        "core_rmsd",
+                        "per_residue_rmsd",
+                    ] {
+                        comparison[key] = c[key].clone();
+                    }
+                    let mut record = stage_record(
+                        "deposited pose kept (round 3)",
+                        &sequence,
+                        &fit,
+                        &assessed,
+                        t.elapsed().as_secs_f64(),
+                    );
+                    record["rejected"] = rejected.clone();
+                    stages.push(record);
+                }
+                keep_deposit = json!({"reason": reason, "kept": true, "unconditional": unconditional, "deposit_chemistry": why, "rejected": rejected});
+                forced = true;
+            } else {
+                keep_deposit = json!({"reason": reason, "kept": false, "deposit_chemistry": why});
+            }
+        }
+    }
+    if pose_guard
+        && !forced
+        && rescore.is_none()
+        && !fit.outcome.basins[fit.outcome.best].from_known
+    {
         let loglik = |side: &Value| side["loglik"].as_f64();
         let known = fit
             .outcome
@@ -1895,7 +2053,7 @@ fn fit_site(
     // map holds the glycan and the side chain as well as before
     let psi_of = |fit: &SiteFit| fit.outcome.basins[fit.outcome.best].pose.psi.to_degrees();
     let mut asn = Value::Null;
-    if rescore.is_none() && n_linked && psi_of(&fit).abs() < 90.0 {
+    if rescore.is_none() && !forced && n_linked && psi_of(&fit).abs() < 90.0 {
         let reach = number("PDBWIDE_ASN_REACH").unwrap_or(2.5);
         // the glycan moved under each rebuilt side chain before its refit (0: refitted from where it is)
         let move_glycan = number("PDBWIDE_ASN_MOVE").unwrap_or(1.0) != 0.0;
@@ -2198,7 +2356,7 @@ fn fit_site(
         .cloned()
         .collect();
     let held: BTreeSet<String> = deposit_paths.difference(&free).cloned().collect();
-    if rescore.is_none() && !free.is_empty() && held.contains("r") {
+    if rescore.is_none() && !forced && !free.is_empty() && held.contains("r") {
         let x = &fit.outcome.basins[fit.outcome.best].x;
         let known = KnownAtoms::of_fit(&fit.problem, x, Some(&held));
         let t = Instant::now();
@@ -2243,9 +2401,10 @@ fn fit_site(
     // 5. growth along the glycans of the expression system, one layer of residues at a time
     let mut tree = deposit_paths.clone();
     let mut tried: BTreeSet<(String, String)> = BTreeSet::new();
+    let grow_veto = round3_list("PDBWIDE_GROW_VETO");
     let mut added: Vec<String> = Vec::new();
     let limit = fits + MAX_FITS - 1;
-    while rescore.is_none() && fits < limit {
+    while rescore.is_none() && !forced && fits < limit {
         let built = assessed.supported();
         let mut next = None;
         for (glycan, s) in growth {
@@ -2257,6 +2416,14 @@ fn fit_site(
                 .map(|(path, (token, anomer))| (path, format!("{token}{anomer}")))
                 .filter(|(path, _)| {
                     !tree.contains(path) && parent(path).is_some_and(|q| built.contains(q))
+                })
+                // round 3: a residue the landscape puts outside the 99% region of its linkage at a
+                // high resolution is not grown (`PDBWIDE_GROW_VETO`: {site: [paths]})
+                .filter(|(path, _)| {
+                    !grow_veto
+                        .get(name)
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|v| v.iter().any(|x| x.as_str() == Some(path.as_str())))
                 })
                 .filter(|key| !tried.contains(key))
                 .collect();
@@ -2349,7 +2516,11 @@ fn fit_site(
     let mut held_polish = Value::Null;
     // the model before step 6, for the deposit floor (below)
     let mut before_held = None;
-    if !n_linked && rescore.is_none() && number("PDBWIDE_LINK_STEPS").is_none_or(|v| v > 0.0) {
+    if !n_linked
+        && rescore.is_none()
+        && !forced
+        && number("PDBWIDE_LINK_STEPS").is_none_or(|v| v > 0.0)
+    {
         let tolerance = model_angle_tolerance();
         let best = fit.outcome.best;
         let b = &fit.outcome.basins[best];
@@ -2430,7 +2601,7 @@ fn fit_site(
     let face_ok = |p: &SiteProblem, x: &[V3]| {
         !face_check || root_face(p, x, &root_label).is_none_or(|(_, ok)| ok)
     };
-    if link_fix && rescore.is_none() && asn_link_steps > 0 {
+    if link_fix && rescore.is_none() && !forced && asn_link_steps > 0 {
         let link = asn_link_geometry(&fit);
         if let Some((measure, value)) = asn_link_error(link) {
             let t = Instant::now();
@@ -3094,6 +3265,7 @@ fn fit_site(
         "link": link,
         "deposit_kept": deposit_kept,
         "pose_kept": pose_kept,
+        "keep_deposit": keep_deposit,
         "fit_preset": preset.name(),
         "deposited": deposited_sequence,
         "deposited_residues": deposit_paths.len(),
