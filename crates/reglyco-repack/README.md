@@ -27,7 +27,7 @@ for candidate in &shortlist {
 Running the packer and the relaxation is the caller's part; `packer` defines
 what the packer must supply.
 
-`data/` holds the pipeline's exported constants (`data/PROVENANCE.md`).
+`tables/` holds the pipeline's exported constants (`tables/PROVENANCE.md`).
 `tests/parity.rs` compares the crate with the pipeline's own numbers. Over the
 whole of its two open benchmark sets (157 deposited backbones, 126 AlphaFold 3
 backbones) every term agrees to the fixtures' rounding and the short list of

@@ -9,8 +9,8 @@
 //! ([`score::Rerank`]).
 //!
 //! The constants, the scorer, the prior and the rerank weights are those of
-//! the GlycoRepack pipeline ("Mode A"), exported from it into `data/`
-//! (`data/PROVENANCE.md`). This crate is the port of its deterministic part;
+//! the GlycoRepack pipeline ("Mode A"), exported from it into `tables/`
+//! (`tables/PROVENANCE.md`). This crate is the port of its deterministic part;
 //! the tests compare it with the pipeline's own numbers.
 
 pub mod features;

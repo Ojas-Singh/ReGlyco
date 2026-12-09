@@ -22,7 +22,7 @@ struct Topology {
 fn topology() -> &'static Topology {
     static TOPOLOGY: OnceLock<Topology> = OnceLock::new();
     TOPOLOGY.get_or_init(|| {
-        serde_json::from_str(include_str!("../data/sidechain_topology.json"))
+        serde_json::from_str(include_str!("../tables/sidechain_topology.json"))
             .expect("the bundled topology table is valid")
     })
 }

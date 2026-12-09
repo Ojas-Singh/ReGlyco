@@ -27,7 +27,7 @@
   glycosidic φ, sixteen terms per pose against the packed pocket, the fixed
   scorer, a diverse short list of twelve, and the final choice among relaxed
   candidates. Its constants are exported from the GlycoRepack pipeline
-  (`crates/reglyco-repack/data/PROVENANCE.md`).
+  (`crates/reglyco-repack/tables/PROVENANCE.md`).
 - Held to the pipeline: over its two open benchmark sets (283 sites) every
   term agrees to rounding and the short list is the same at every site; the
   final choice is the same at all 157 sites of the deposited-backbone set.

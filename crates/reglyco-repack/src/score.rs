@@ -29,7 +29,7 @@ impl Scorer {
     pub fn frozen() -> &'static Scorer {
         static SCORER: OnceLock<Scorer> = OnceLock::new();
         SCORER.get_or_init(|| {
-            let scorer: Scorer = serde_json::from_str(include_str!("../data/stage1_scorer.json"))
+            let scorer: Scorer = serde_json::from_str(include_str!("../tables/stage1_scorer.json"))
                 .expect("the bundled scorer is valid");
             assert!(
                 scorer.names.iter().map(String::as_str).eq(NAMES),
@@ -129,7 +129,7 @@ impl Rerank {
     pub fn frozen() -> &'static Rerank {
         static RERANK: OnceLock<Rerank> = OnceLock::new();
         RERANK.get_or_init(|| {
-            serde_json::from_str(include_str!("../data/rerank.json"))
+            serde_json::from_str(include_str!("../tables/rerank.json"))
                 .expect("the bundled rerank weights are valid")
         })
     }

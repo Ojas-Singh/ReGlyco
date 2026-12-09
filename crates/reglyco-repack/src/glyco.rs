@@ -73,7 +73,7 @@ impl Geometry {
     pub(crate) fn get() -> &'static Geometry {
         static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
         GEOMETRY.get_or_init(|| {
-            let raw: Raw = serde_json::from_str(include_str!("../data/asn_glcnac_geometry.json"))
+            let raw: Raw = serde_json::from_str(include_str!("../tables/asn_glcnac_geometry.json"))
                 .expect("the bundled geometry table is valid");
             let core =
                 |name: &str| raw.chair[CORE.iter().position(|n| *n == name).expect("a core atom")];

@@ -1,7 +1,7 @@
 //! What the PDB-wide refit says about a glycosylated asparagine before the
 //! pocket is looked at: the density of (χ1, χ2) given the backbone's φ and ψ,
 //! and the density of the glycosidic φ. Both are circular kernel estimates
-//! over training sites (`data/stage1_prior.json`).
+//! over training sites (`tables/stage1_prior.json`).
 
 use std::sync::OnceLock;
 
@@ -29,7 +29,7 @@ impl Prior {
     pub fn frozen() -> &'static Prior {
         static PRIOR: OnceLock<Prior> = OnceLock::new();
         PRIOR.get_or_init(|| {
-            serde_json::from_str(include_str!("../data/stage1_prior.json"))
+            serde_json::from_str(include_str!("../tables/stage1_prior.json"))
                 .expect("the bundled prior table is valid")
         })
     }

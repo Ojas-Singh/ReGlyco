@@ -6,7 +6,7 @@ rust-version = "1.97"
 license.workspace = true
 description = "GlycoRepack for ReGlyco: candidate poses of a glycosylated asparagine, their scoring and selection"
 repository = "https://github.com/Ojas-Singh/ReGlyco"
-include = ["src/**", "data/*.json", "README.md"]
+include = ["src/**", "tables/*.json", "tables/PROVENANCE.md", "README.md"]
 
 [dependencies]
 serde.workspace = true
