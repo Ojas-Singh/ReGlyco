@@ -476,9 +476,12 @@ struct PlaceArgs {
     /// Directory for placement.json.
     #[arg(short, long)]
     output: PathBuf,
-    /// Rebuild every side chain around the site with the packer before scoring, as the benchmark
-    /// does; without it the structure's own side chains are kept.
+    /// Score the candidates against the structure's own side chains. By default every side chain
+    /// around the site is first rebuilt by the packer without a sugar, as in the benchmark.
     #[arg(long)]
+    keep_side_chains: bool,
+    /// The default; accepted for scripts that name it.
+    #[arg(long, hide = true)]
     repack_pocket: bool,
     #[arg(long)]
     overwrite: bool,
@@ -1358,7 +1361,7 @@ fn run_place(arguments: PlaceArgs) -> anyhow::Result<()> {
     let structure = read_pdb(&arguments.input, &dry_options(arguments.overwrite))?;
     let packer = reglyco_packer::Packer::load(&std::fs::read(&arguments.packer)?)?;
     let options = PlaceOptions {
-        repack_pocket: arguments.repack_pocket,
+        repack_pocket: arguments.repack_pocket || !arguments.keep_side_chains,
         ..PlaceOptions::default()
     };
     let placement = place(&structure, &anchor, &packer, &options)?;

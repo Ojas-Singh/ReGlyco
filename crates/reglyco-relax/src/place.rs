@@ -52,9 +52,10 @@ pub struct PlaceOptions {
     pub max_iterations: usize,
     pub gradient_tolerance: f64,
     /// Score the candidates against the pocket as the packer packs it
-    /// (every side chain within `packer_radius` rebuilt), as the benchmark
-    /// does. Otherwise the structure's own side chains are the pocket and
-    /// only the neighbours of the sugar are repacked.
+    /// without a sugar (every side chain within `packer_radius` rebuilt), and
+    /// minimize them in it: the protocol that was benchmarked, and the
+    /// default. Without it the structure's own side chains are the pocket,
+    /// and only the sugar's neighbours are repacked.
     pub repack_pocket: bool,
 }
 
@@ -67,7 +68,7 @@ impl Default for PlaceOptions {
             amide_restraint: 25.0,
             max_iterations: 150,
             gradient_tolerance: 1.0e-2,
-            repack_pocket: false,
+            repack_pocket: true,
         }
     }
 }
@@ -363,6 +364,7 @@ pub fn place(
         .collect::<BTreeMap<_, _>>();
 
     let mut relaxed: Vec<Option<Relaxed>> = Vec::with_capacity(used);
+    let mut last_error = String::new();
     for candidate in shortlist.iter().take(used) {
         // The neighbours as the packer packs them with this candidate's sugar in place.
         input.ligand = candidate
@@ -387,6 +389,7 @@ pub fn place(
             atoms[*index].retain(|(name, _)| BACKBONE.contains(&name.as_str()));
             atoms[*index].extend(side_chain(&with_sugar, slot_of[index]));
         }
+        restore_overlapping(&mut atoms, &residues, &kept, anchor_at);
         // Pushed out of the protein near-rigidly; if that cannot be read as a glycan, as a rigid body.
         let attempt = |rigid: bool| {
             relax_candidate(
@@ -401,7 +404,13 @@ pub fn place(
                 rigid,
             )
         };
-        relaxed.push(attempt(false).or_else(|_| attempt(true)).ok());
+        match attempt(false).or_else(|_| attempt(true)) {
+            Ok(result) => relaxed.push(Some(result)),
+            Err(error) => {
+                last_error = error.to_string();
+                relaxed.push(None);
+            }
+        }
     }
 
     // 4. The choice.
@@ -420,9 +429,13 @@ pub fn place(
     let chosen = (0..used)
         .filter(|k| relaxed[*k].is_some())
         .max_by(|a, b| values[*a].total_cmp(&values[*b]).then(b.cmp(a)))
-        .ok_or_else(|| fail("no candidate pose could be parameterized"))?;
+        .ok_or_else(|| {
+            fail(&format!(
+                "no candidate pose could be relaxed ({last_error})"
+            ))
+        })?;
     let Some(best) = &relaxed[chosen] else {
-        return Err(fail("no candidate pose could be parameterized"));
+        return Err(fail("no candidate pose could be relaxed"));
     };
     let root_rmsd = |other: &Relaxed| {
         (best
@@ -546,6 +559,48 @@ fn crop(
     }
     flush(&mut run);
     kept
+}
+
+/// Two packed side chains can land on top of each other (the packer takes
+/// the likeliest rotamer of each residue on its own), and GlySys does not read
+/// atoms closer than 0.8 Å. Residues that overlap another by less than 1 Å get
+/// the side chain the structure came with back.
+fn restore_overlapping(
+    atoms: &mut [Vec<(String, Vec3)>],
+    residues: &[Residue],
+    kept: &BTreeSet<usize>,
+    anchor: usize,
+) {
+    const MINIMUM: f64 = 1.0;
+    for _ in 0..3 {
+        let mut overlapping = BTreeSet::new();
+        for first in kept.iter().filter(|index| **index != anchor) {
+            for second in kept
+                .iter()
+                .filter(|index| *index > first && **index != anchor)
+            {
+                let close = atoms[*first].iter().any(|(_, a)| {
+                    atoms[*second]
+                        .iter()
+                        .any(|(_, b)| distance(*a, *b) < MINIMUM)
+                });
+                if close {
+                    overlapping.insert(*first);
+                    overlapping.insert(*second);
+                }
+            }
+        }
+        let mut changed = false;
+        for index in overlapping {
+            if atoms[index] != residues[index].atoms {
+                atoms[index] = residues[index].atoms.clone();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 struct Relaxed {
