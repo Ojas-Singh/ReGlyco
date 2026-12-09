@@ -186,7 +186,16 @@ export interface Placement {
   /** Deepest van der Waals overlap of the amide and the first sugar with the protein. */
   overlap: number; amide_deviation: number; ring_theta: number;
 }
-export type PlaceSite = { anchor: RepackResidue } & ({ status: 'placed'; placement: Placement } | { status: 'kept'; reason: string });
+/**
+ * `placed`: the glycan was built on the placement. `released`: the rest of the glycan could not
+ * follow the placed first sugar without a clash, so the site was built from its attachment angles
+ * (the asparagine keeps the placed side chain). `kept`: nothing could be placed.
+ */
+export type PlaceSite = { anchor: RepackResidue } & (
+  | { status: 'placed'; placement: Placement }
+  | { status: 'released'; placement: Placement; reason: string }
+  | { status: 'kept'; reason: string }
+);
 /**
  * `analysis.place` of a Build with `options.repack` and the `packer.safetensors` asset: the
  * asparagines whose first sugar was placed before the glycan was built on it.

@@ -2412,6 +2412,37 @@ fn append_strict_clashes(analysis: &mut Value, protein: &Structure, warnings: &m
     }
 }
 
+/// The placed sites the search could not build on without a clash, by index
+/// among the search sites; each is marked `released` in the placement report
+/// so that it is asked about only once.
+fn released_placements(placed: &mut Option<Value>, results: &[SearchSiteResult]) -> Vec<usize> {
+    let Some(entries) = placed
+        .as_mut()
+        .and_then(|placed| placed.get_mut("sites"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Vec::new();
+    };
+    let mut stuck = Vec::new();
+    for entry in entries {
+        if entry["status"] != "placed" {
+            continue;
+        }
+        let Ok(anchor) = serde_json::from_value::<ResidueId>(entry["anchor"].clone()) else {
+            continue;
+        };
+        let clashing = results
+            .iter()
+            .position(|result| result.site.residue == anchor && result.steric_score > 1.1);
+        if let Some(index) = clashing {
+            entry["status"] = json!("released");
+            entry["reason"] = json!("the glycan does not fit on the placed first sugar");
+            stuck.push(index);
+        }
+    }
+    stuck
+}
+
 /// Name of the asset that carries the side-chain packer's weights.
 pub const PACKER_ASSET: &str = "packer.safetensors";
 
@@ -2951,7 +2982,7 @@ pub async fn execute_with_control(
             // distributions, not with the narrow ones a placement leaves.
             let reference_sites = (request.options.repack && assets.contains_key(PACKER_ASSET))
                 .then(|| sites.clone());
-            let placed = if request.options.repack {
+            let mut placed = if request.options.repack {
                 place_sites(&mut protein, &mut sites, assets, &mut warnings, control)?
             } else {
                 None
@@ -2990,35 +3021,54 @@ pub async fn execute_with_control(
                 None,
             )?;
             let cancelled = std::cell::Cell::new(control.cancelled());
-            let outcome = match search_with_progress_cancelled(
-                &protein,
-                &sites,
-                &config,
-                &builder,
-                |event| {
-                    control.progress(progress_search(event));
-                    cancelled.set(control.cancelled());
-                },
-                || cancelled.get(),
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(EnsembleError::StrictVmmFailure { diagnostics }) => {
-                    return finish_strict_failure(
-                        request,
-                        input,
-                        protein.clone(),
-                        warnings,
-                        assignment_report_sites(request, "strict-search-failed"),
-                        *diagnostics,
-                        &replacements,
-                        extra_artifacts,
-                        control,
-                    );
+            // A placement is of the first sugar alone. Where the rest of the
+            // glycan cannot follow it without a clash, the site gets its own
+            // attachment distribution back and the search runs once more.
+            let outcome = loop {
+                let found = match search_with_progress_cancelled(
+                    &protein,
+                    &sites,
+                    &config,
+                    &builder,
+                    |event| {
+                        control.progress(progress_search(event));
+                        cancelled.set(control.cancelled());
+                    },
+                    || cancelled.get(),
+                )
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(EnsembleError::StrictVmmFailure { diagnostics }) => {
+                        return finish_strict_failure(
+                            request,
+                            input,
+                            protein.clone(),
+                            warnings,
+                            assignment_report_sites(request, "strict-search-failed"),
+                            *diagnostics,
+                            &replacements,
+                            extra_artifacts,
+                            control,
+                        );
+                    }
+                    Err(EnsembleError::Cancelled) => return Err(WorkflowError::Cancelled),
+                    Err(error) => return Err(error.into()),
+                };
+                let stuck = released_placements(&mut placed, &found.sites);
+                if stuck.is_empty() {
+                    break found;
                 }
-                Err(EnsembleError::Cancelled) => return Err(WorkflowError::Cancelled),
-                Err(error) => return Err(error.into()),
+                for index in stuck {
+                    if let Some(reference) = reference_sites.as_ref().and_then(|all| all.get(index))
+                    {
+                        warnings.push(format!(
+                            "{}: the glycan does not fit on the placed first sugar; the site was built from its attachment angles instead.",
+                            reference.site.residue
+                        ));
+                        sites[index] = reference.clone();
+                    }
+                }
             };
             if outcome.clash_status == ClashStatus::BestCompleteClashing
                 || !outcome.vmm_gate_satisfied
