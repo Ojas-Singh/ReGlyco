@@ -729,6 +729,20 @@ fn scan_trial_compatible(
     config: &SearchConfig,
     builder: &SystemBuilder,
 ) -> Result<bool> {
+    let model = scan_model(protein, sites, results, config, builder)?;
+    Ok(steric_site_scores(&model, config.clash_distance)
+        .iter()
+        .all(|score| *score <= 1.1))
+}
+
+/// The protein with the scan's GlcNAc attached at `sites` in the accepted poses.
+fn scan_model(
+    protein: &Structure,
+    sites: &[SearchSite],
+    results: &[SearchSiteResult],
+    config: &SearchConfig,
+    builder: &SystemBuilder,
+) -> Result<Structure> {
     let trial = SearchOutcome {
         sites: results.to_vec(),
         total_score: results.iter().map(|result| result.steric_score).sum(),
@@ -756,11 +770,7 @@ fn scan_trial_compatible(
         energy_analysis: None,
     };
     let product = build_from_outcome(protein, sites, &trial, builder, false)?;
-    Ok(
-        steric_site_scores(&product.structure, config.clash_distance)
-            .iter()
-            .all(|score| *score <= 1.1),
-    )
+    Ok(product.structure)
 }
 
 fn attachment_search_config(request: &ReGlycoRunRequestV1) -> SearchConfig {
@@ -3612,10 +3622,12 @@ pub async fn execute_with_control(
             }
         }
         WorkflowId::NScan => {
+            let mut scan_output: Option<Structure> = None;
             emit(control, "scan", "Finding N-X-S/T sequons…", None, None)?;
             // Scan the protein as if it were deglycosylated: deposited glycans
             // neither mark a sequon as occupied nor block neighbouring sites.
-            // The reported output structure remains the unmodified input.
+            // The output structure carries a GlcNAc on every site that passes
+            // together; with none, it is the unmodified input.
             let ignored_glycan_residues = deposited_glycan_residues(&protein);
             // Sequons that were unoccupied in the input; the others carried a
             // deposited glycan and are reported so clients mark them as
@@ -3624,7 +3636,7 @@ pub async fn execute_with_control(
                 .into_iter()
                 .map(|sequon| sequon.asparagine)
                 .collect::<BTreeSet<_>>();
-            let protein =
+            let scan_protein =
                 if ignored_glycan_residues.is_empty() {
                     protein.clone()
                 } else {
@@ -3638,7 +3650,7 @@ pub async fn execute_with_control(
                 ));
                     stripped
                 };
-            let sequons = scan_n_linked_sequons(&protein);
+            let sequons = scan_n_linked_sequons(&scan_protein);
             if let Some(asset) = assets.get("scan-glycan.pdb") {
                 let query = GlycanQuery {
                     source: GlycanSource::LocalBundle(PathBuf::from("scan-glycan.pdb")),
@@ -3680,7 +3692,7 @@ pub async fn execute_with_control(
                     site_config.seed = config.seed.wrapping_add(index as u64);
                     let site_started = Instant::now();
                     let outcome = search_with_progress_cancelled(
-                        &protein,
+                        &scan_protein,
                         std::slice::from_ref(site),
                         &site_config,
                         &builder,
@@ -3714,7 +3726,7 @@ pub async fn execute_with_control(
                         let mut trial_results = compatible_results.clone();
                         trial_results.push(accepted);
                         if scan_trial_compatible(
-                            &protein,
+                            &scan_protein,
                             &trial_sites,
                             &trial_results,
                             &config,
@@ -3734,7 +3746,7 @@ pub async fn execute_with_control(
                                 .wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_add(index as u64));
 
                             let joint = search_with_progress_cancelled(
-                                &protein,
+                                &scan_protein,
                                 &trial_sites,
                                 &trial_config,
                                 &builder,
@@ -3810,6 +3822,21 @@ pub async fn execute_with_control(
                     },
                     "interpretation": "Structural accessibility only; not evidence of biological glycosylation."
                 });
+                // The model of the scan: a GlcNAc on every site that passes
+                // together, in the poses that were tested.
+                if !compatible.is_empty() {
+                    let model = scan_model(
+                        &scan_protein,
+                        &compatible,
+                        &compatible_results,
+                        &config,
+                        &builder,
+                    )?;
+                    analysis["scanModel"] = json!({
+                        "sites": compatible.iter().map(|site| site.site.residue.to_string()).collect::<Vec<_>>(),
+                    });
+                    scan_output = Some(model);
+                }
             } else {
                 workflow_sites = sequons
                     .iter()
@@ -3835,6 +3862,9 @@ pub async fn execute_with_control(
                     .collect();
                 analysis = json!({ "sequons": sequons, "structuralAccessibilityComputed": false });
                 warnings.push("Sequons were identified, but the GlcNAc scan ensemble was unavailable; accessibility was not estimated.".into());
+            }
+            if let Some(model) = scan_output {
+                protein = model;
             }
         }
         WorkflowId::Refine => {

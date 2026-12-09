@@ -59,8 +59,9 @@ benchmarked.
 (`ligandmpnn_sc_v_32_002_16`, MIT licence) written in plain Rust: no ONNX and
 no machine-learning runtime, so the same code runs natively and in the
 browser. The weights are a 14 MB safetensors file written by GlycoRepack's
-`export/export_packer.py`; they are not in this repository. Their SHA-256 is
-pinned in `crates/reglyco-packer/weights.json`, and
+`export/export_packer.py`; they are not in this repository but are an asset of
+its release `packer-weights-v1` (the address is in
+`crates/reglyco-packer/weights.json`, with the SHA-256 they are pinned by), and
 `scripts/build-browser-release.sh` puts the file named by
 `REGLYCO_PACKER_WEIGHTS` into the browser release (`packer/`,
 `manifest.artifacts.packer`) after checking it against the pin.

@@ -2,5 +2,7 @@
   "file": "packer.safetensors",
   "sha256": "01c1e7bc25df812b61b1ca4b7ac1b7401a4ca2fd285a2dd8bd9cbb50f6882202",
   "bytes": 14327608,
-  "source": "LigandMPNN side-chain packer, ligandmpnn_sc_v_32_002_16.pt (MIT licence), written as safetensors by GlycoRepack's export/export_packer.py"
+  "source": "LigandMPNN side-chain packer, ligandmpnn_sc_v_32_002_16.pt (MIT licence), written as safetensors by GlycoRepack's export/export_packer.py",
+  "url": "https://github.com/Ojas-Singh/ReGlyco/releases/download/packer-weights-v1/packer.safetensors",
+  "licence": "MIT (LigandMPNN, https://github.com/dauparas/LigandMPNN)"
 }

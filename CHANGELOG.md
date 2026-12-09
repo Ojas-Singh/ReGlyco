@@ -64,6 +64,14 @@
 - Binary assets given as a `Uint8Array` are read (they did not match
   `AssetData` before).
 
+### GlcNAc scan
+
+- The scan returns its model: the output structure carries a GlcNAc on every
+  site that passes together (status `compatible`), in the poses that were
+  tested; `analysis.scanModel.sites` lists them. A scan in which nothing
+  passes still returns the input. Deposited glycans, which the scan ignores,
+  are not in the model.
+
 ### Browser report
 
 - The PDF report follows the on-page report: a headline of what was made, one

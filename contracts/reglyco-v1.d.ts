@@ -207,6 +207,8 @@ export interface ReportAnalysis {
   ensembleTorsion?: EnsembleTorsionSummary; clusterDistributions?: TorsionClusterDistribution[];
   searchDiagnostics?: SearchDiagnostics;
   searchBudget?: SearchBudgetResolution;
+  /** A GlcNAc scan: the sites (CHAIN:NUMBER) whose GlcNAc is in the output structure. */
+  scanModel?: { sites: string[] };
   [key: string]: unknown;
 }
 export interface ReGlycoOptions {
