@@ -90,6 +90,33 @@ fn two_site_scan_checks_joint_compatibility_directly() {
         "{analysis}"
     );
     assert_eq!(analysis["jointlyCompatibleCount"], 2, "{analysis}");
+
+    // The scan's model: the protein with a GlcNAc on both passing sites.
+    assert_eq!(
+        analysis["scanModel"]["sites"].as_array().map(Vec::len),
+        Some(2)
+    );
+    let model = bundle
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.name == "result.pdb")
+        .and_then(|artifact| match &artifact.data {
+            AssetData::Text(text) => Some(text.as_str()),
+            AssetData::Bytes(_) => None,
+        })
+        .expect("the scan model");
+    let anomeric = model
+        .lines()
+        .filter(|line| line.starts_with("HETATM") && line[12..16].trim() == "C1")
+        .count();
+    assert_eq!(anomeric, 2, "{model}");
+    assert_eq!(
+        model
+            .lines()
+            .filter(|line| line.starts_with("LINK"))
+            .count(),
+        2
+    );
 }
 
 #[test]
