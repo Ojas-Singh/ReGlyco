@@ -204,6 +204,21 @@ cargo run --release -- repair \
 `repair.json` lists each site before and after. The method, its comparison
 with the reference pipeline and its limits are in [docs/repair.md](docs/repair.md).
 
+Place the first sugar of an N-glycan from the protein around the asparagine
+(LigandMPNN's side-chain packer, 720 scored poses, five relaxed, one chosen;
+about half a minute a site). It needs the packer's weights, a 14 MB file that
+is not in this repository (`crates/reglyco-packer/weights.json` pins it):
+
+```console
+cargo run --release -- place \
+  --input protein.pdb --site A:123 \
+  --packer packer.safetensors \
+  --output example-output/placed
+```
+
+`placement.json` has the pose and the candidates it was chosen from; see
+[docs/place.md](docs/place.md).
+
 Density fitting (`refine --objective density`) fits the glycan of known
 sequence at each `--replace-glycan` site into a CCP4/MRC map with the GlycoFlow
 flow model (crate `reglyco-glycoflow`). The GlycoFlow model (`glycoflow.safetensors`,

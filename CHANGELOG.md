@@ -31,8 +31,38 @@
 - Held to the pipeline: over its two open benchmark sets (283 sites) every
   term agrees to rounding and the short list is the same at every site; the
   final choice is the same at all 157 sites of the deposited-backbone set.
-- Nothing calls it yet: running the side-chain packer and wiring it into a
-  Build come next.
+
+### Place: the first sugar from the protein around it
+
+- New crate `reglyco-packer`: LigandMPNN's side-chain packer in plain Rust
+  (no ONNX, no machine-learning runtime; the same code natively and in the
+  browser). It reproduces LigandMPNN to rounding (built atoms within 1e-5 Å).
+  The 14 MB of weights are not in the repository; their SHA-256 is pinned in
+  `crates/reglyco-packer/weights.json`, and the browser release carries the
+  file named by `REGLYCO_PACKER_WEIGHTS` under `packer/`.
+- `reglyco place --input protein.pdb --site A:123 --packer packer.safetensors`
+  and `reglyco-relax::place`: the packer says where the asparagine would
+  point, 720 poses are scored, five are relaxed with their neighbours in OBC2
+  and one is chosen by fixed weights (GlycoRepack's "Mode A").
+- A Build with `options.repack` and the asset `packer.safetensors` places the
+  first sugar of every N-glycan it is about to build, writes the placed side
+  chains into the protein and holds the search to the placed attachment
+  angles, so that it only chooses the conformer of the rest of the glycan;
+  Repair follows. `analysis.place` lists the sites, and the engine's
+  capabilities report `place`. Without the asset the Build runs as before.
+- Held to the pipeline on its two open sets. On the 157 sites released after
+  AlphaFold 3's cut-off the port gives a first-sugar RMSD of 1.908 Å in the
+  mean (pipeline 1.956, AlphaFold 3 co-fold 2.027), median 1.174 Å, 74.8%
+  under 2 Å, no severe clash; on the 148 development sites 1.693 Å (pipeline
+  1.521, whose weights were fitted there), median 1.177 Å, 76.4% under 2 Å.
+  `docs/place.md` has the tables and the limits.
+- The report judges every built N-glycan by the rule Repack reports by, a van
+  der Waals overlap with the protein deeper than 0.6 Å: `searchDiagnostics`
+  sites carry `severeClash`, `vdwOverlap` and `severePartners`, and a clashing
+  build says so in its warnings. The search itself still works with its plain
+  distance test.
+- Binary assets given as a `Uint8Array` are read (they did not match
+  `AssetData` before).
 
 ### Browser report
 
