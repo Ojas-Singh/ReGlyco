@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Repair of attached N-glycans
+
+- `reglyco repair --input model.pdb --output dir`, and `options.repack` in a
+  workflow request: the N-glycans a model has (a co-folded prediction, a
+  deposit, a ReGlyco build) keep their pose and get their chemistry put
+  right. Around each site the glycan, the asparagine's side chain and the
+  side chains within 5 Å are minimized in OBC2 (ff14SB + GLYCAM06j) with
+  every heavy atom tethered to its start and the Asn–GlcNAc amide restrained
+  to planar. A Build with `repack` repairs what it built; `relax` with
+  `repack` repairs the glycans of its input. `analysis.repack` lists, per
+  site, clash overlap, amide planarity, the N–C1 bond and ring puckers before
+  and after; `pre-repack.pdb` holds the coordinates before. The engine's
+  capabilities report `repack`.
+- This is the Rust port of GlycoRepack's "Mode B". On the 126 open benchmark
+  sites it reproduces the reference pipeline (first sugars a median 0.010 Å
+  apart; severe first-sugar clashes 14.9% → 0%, N–C1 1.353 → 1.433 Å) about
+  ten times faster. `docs/repair.md` has the table and the limits.
+
+### Browser report
+
+- The PDF report follows the on-page report: a headline of what was made, one
+  row per site (glycan, attachment angles, placement), the Repack table when
+  there is one, and the run details. It runs onto further pages for many
+  sites.
+
 ## 0.2.3 - 2026-10-15
 
 Everything since 0.2.2. The command line gains GlycoShape logins for Level 2

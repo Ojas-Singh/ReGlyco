@@ -29,6 +29,7 @@ use reglyco_ensemble::{
     sample_attached_ensemble_with_progress_cancel, search_with_progress_cancelled,
     steric_site_scores,
 };
+use reglyco_relax::repair::{RepairOptions, RepairOutcome, repair as repair_glycans};
 use reglyco_relax::{MovableSelection, RelaxOptions, RelaxProgress, relax_with_progress};
 use reglyco_validate::{Severity, StericPolicy, ValidationFinding as NativeFinding, validate};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -241,6 +242,13 @@ pub struct ReGlycoOptions {
     #[serde(default)]
     pub output_format: ResidueNameFormat,
     pub post_relax: bool,
+    /// Repack the attachment sites: repair the chemistry of every N-glycan
+    /// (clashes of the first sugar, the Asn–GlcNAc amide, the N–C1 bond) with
+    /// a restrained minimization of the glycan, the anchor's side chain and
+    /// the side chains around them. A Build runs it on what it built; Relax
+    /// runs it on the glycans the input already has.
+    #[serde(default)]
+    pub repack: bool,
     /// Try Dunbrack sidechain rotamers at attachment residues when a pose
     /// needs local sidechain repair. This is opt-in because it can change
     /// protein coordinates.
@@ -288,6 +296,7 @@ impl Default for ReGlycoOptions {
             seed: 0,
             output_format: ResidueNameFormat::Pdb,
             post_relax: false,
+            repack: false,
             scan_rotamers: false,
             ensemble_frames: 50,
             ensemble_temperature_k: default_ensemble_temperature_k(),
@@ -537,6 +546,9 @@ pub struct EngineCapabilities {
     pub workflows: Vec<WorkflowId>,
     pub threaded: bool,
     pub pdf: bool,
+    /// `options.repack` is honoured (Build and Relax).
+    #[serde(default)]
+    pub repack: bool,
 }
 
 pub trait WorkflowControl {
@@ -577,6 +589,7 @@ pub fn capabilities(profile: ReGlycoProfile, threaded: bool) -> EngineCapabiliti
         workflows,
         threaded,
         pdf: false,
+        repack: true,
     }
 }
 
@@ -2311,6 +2324,57 @@ fn exportable_input_support_artifacts(
         .collect()
 }
 
+/// Repack the N-glycans of `protein` in place and record, per site, what
+/// was wrong and what is right now. A site that cannot be repaired keeps its
+/// coordinates and says why; the run goes on.
+fn repack_sites(
+    protein: &mut Structure,
+    analysis: &mut Value,
+    extra_artifacts: &mut Vec<WorkflowArtifact>,
+    warnings: &mut Vec<String>,
+    control: &mut impl WorkflowControl,
+) -> Result<()> {
+    let before = protein.to_pdb_string();
+    let mut cancelled = false;
+    let result = repair_glycans(protein, &RepairOptions::default(), |event| {
+        cancelled |= control.cancelled();
+        control.progress(ProgressEvent {
+            stage: "repack".into(),
+            message: format!("Repacking {}…", event.anchor),
+            current: Some(event.index + 1),
+            total: Some(event.total),
+            fraction: Some(event.index as f64 / event.total.max(1) as f64),
+        });
+    })?;
+    if cancelled || control.cancelled() {
+        return Err(WorkflowError::Cancelled);
+    }
+    for site in &result.sites {
+        if let RepairOutcome::Kept { reason } = &site.outcome {
+            warnings.push(format!("{} kept its pose: {reason}", site.site.anchor));
+        }
+    }
+    if result
+        .sites
+        .iter()
+        .any(|site| matches!(site.outcome, RepairOutcome::Repaired { .. }))
+    {
+        extra_artifacts.push(text_artifact(
+            "pre-repack.pdb",
+            "chemical/x-pdb",
+            ArtifactRole::Structure,
+            before,
+        ));
+        *protein = result.structure;
+    }
+    analysis["repack"] = json!({
+        "method": "glycorepack_repair_v1",
+        "options": RepairOptions::default(),
+        "sites": result.sites,
+    });
+    Ok(())
+}
+
 fn report_title(workflow: WorkflowId) -> &'static str {
     match workflow {
         WorkflowId::Uniprot => "UniProt one-shot glycosylation",
@@ -2679,6 +2743,15 @@ pub async fn execute_with_control(
                     relaxed_frames.multi_model_pdb()?,
                 ));
                 analysis = json!({ "frames": relaxed_frames.len(), "diagnostics": diagnostics });
+            } else if request.options.repack {
+                analysis = json!({});
+                repack_sites(
+                    &mut protein,
+                    &mut analysis,
+                    &mut extra_artifacts,
+                    &mut warnings,
+                    control,
+                )?;
             } else {
                 let system = builder.prepare_structure(&protein)?;
                 let relaxation =
@@ -2875,6 +2948,15 @@ pub async fn execute_with_control(
                         warnings.push(format!("Build succeeded but relaxation failed: {error}"));
                     }
                 }
+            }
+            if request.options.repack {
+                repack_sites(
+                    &mut protein,
+                    &mut analysis,
+                    &mut extra_artifacts,
+                    &mut warnings,
+                    control,
+                )?;
             }
             // Analyze the coordinates that will actually be exported.  The
             // search outcome may have been scored before a requested final
@@ -8179,6 +8261,61 @@ END
             Ok(bundle) => bundle.error.unwrap_or_default(),
         };
         assert!(error.contains("glycoflow.safetensors"), "{error}");
+    }
+
+    #[test]
+    fn relax_with_repack_repairs_the_glycans_the_input_has() {
+        // An asparagine with a GlcNAc (tests/repair.rs builds the same model).
+        const GLYCOPROTEIN: &str = include_str!("../test-data/asn-glcnac.pdb");
+        let request = ReGlycoRunRequestV1 {
+            schema_version: SCHEMA_VERSION,
+            workflow: WorkflowId::Relax,
+            profile: ReGlycoProfile::Public,
+            input: ProteinInput {
+                kind: ProteinInputKind::Upload,
+                label: "model.pdb".into(),
+                source_id: None,
+                asset: "model.pdb".into(),
+                sha256: "test".into(),
+                source_url: None,
+            },
+            assignments: Vec::new(),
+            options: ReGlycoOptions {
+                repack: true,
+                ..ReGlycoOptions::default()
+            },
+            parent_job_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let assets = InputAssets::from([(
+            String::from("model.pdb"),
+            AssetData::Text(GLYCOPROTEIN.into()),
+        )]);
+        let mut stages = Vec::new();
+        struct Record<'a>(&'a mut Vec<String>);
+        impl WorkflowControl for Record<'_> {
+            fn progress(&mut self, event: ProgressEvent) {
+                self.0.push(event.stage);
+            }
+        }
+        let bundle = execute_with_control(&request, &assets, &mut Record(&mut stages)).unwrap();
+        assert_eq!(bundle.error, None);
+        assert!(stages.iter().any(|stage| stage == "repack"), "{stages:?}");
+        let sites = bundle.report.analysis["repack"]["sites"]
+            .as_array()
+            .unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0]["status"], "repaired", "{}", sites[0]);
+        assert_eq!(sites[0]["site"]["anchor"]["number"], 1);
+        let bond = sites[0]["after"]["link_bond"].as_f64().unwrap();
+        assert!((1.38..1.50).contains(&bond), "{bond}");
+        assert!(
+            bundle
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.name == "pre-repack.pdb")
+        );
+        assert!(capabilities(ReGlycoProfile::Public, false).repack);
     }
 
     #[test]

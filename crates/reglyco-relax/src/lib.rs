@@ -6,6 +6,8 @@ use glysys::{ParameterizedSystem, ResidueId, Structure, Vec3};
 use glysys_energy::{AtomSelection, EnergyComponents, EnergyEvaluator, EnergyOptions, Obc2Options};
 use glysys_opt::{DifferentiableObjective, LbfgsConfig, lbfgs_minimize_with_progress};
 
+pub mod repair;
+
 pub type Result<T> = std::result::Result<T, RelaxError>;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +20,8 @@ pub enum RelaxError {
     Optimization(#[from] glysys_opt::OptimizationError),
     #[error("the movable atom selection is empty")]
     EmptySelection,
+    #[error("{0}")]
+    Repair(String),
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
