@@ -112,11 +112,18 @@ pub fn check(
     let mut checked = 0;
     let mut mismatch = Vec::new();
     for residue in &deposited.residues {
-        let Some((_, anomer, cpos)) = glycam_of(&residue.name) else {
+        let Some((token, anomer, cpos)) = glycam_of(&residue.name) else {
             continue;
         };
         let path = residue.path.clone();
-        let ring_o = if cpos == 2 { "O6" } else { "O5" };
+        // the ring oxygen: O6 of an ulosonic acid, O4 of a furanose, O5 of a pyranose
+        let ring_o = if cpos == 2 {
+            "O6"
+        } else if token.as_bytes().get(4) == Some(&b'f') {
+            "O4"
+        } else {
+            "O5"
+        };
         let need = [
             format!("C{cpos}"),
             ring_o.to_string(),
@@ -211,20 +218,7 @@ pub fn deposition_checks(
         .as_deref()
         .unwrap_or(&site.sequence.sequence);
     let built = library.build(sequence, None)?;
-    let mut template = BTreeMap::new();
-    let mut root_link = None;
-    for ((path, name), x) in built
-        .res_paths
-        .iter()
-        .zip(&built.atom_names)
-        .zip(&built.coords)
-    {
-        if path == "agl" {
-            root_link.get_or_insert(*x);
-        }
-        template.insert((path.clone(), name.clone()), *x);
-    }
-    let Some(root_link) = root_link else {
+    let Some((template, root_link)) = reference_template(&built) else {
         return Ok(None);
     };
     let torsion =
@@ -236,6 +230,28 @@ pub fn deposition_checks(
         &template,
         root_link,
     )))
+}
+
+/// The atoms of a built glycan by (residue path, GLYCAM atom name), and its aglycone oxygen (the
+/// stand-in for the protein's link atom). The oxygen is found by name: an all-atom build puts the
+/// aglycone's hydroxyl hydrogen (HO1) first, and a volume about it says nothing of the anomer.
+pub fn reference_template(
+    built: &glycoflow_core::BuiltGlycan,
+) -> Option<(BTreeMap<(String, String), V3>, V3)> {
+    let mut template = BTreeMap::new();
+    let mut root_link = None;
+    for ((path, name), x) in built
+        .res_paths
+        .iter()
+        .zip(&built.atom_names)
+        .zip(&built.coords)
+    {
+        if path == "agl" && name == "O1" {
+            root_link = Some(*x);
+        }
+        template.insert((path.clone(), name.clone()), *x);
+    }
+    Some((template, root_link?))
 }
 
 #[cfg(test)]

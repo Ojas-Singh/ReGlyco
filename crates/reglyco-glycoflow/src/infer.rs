@@ -608,6 +608,45 @@ pub fn pruned_sequence(
     Ok((s, tokens))
 }
 
+/// The deposited tree with the anomer of each residue at `paths` turned to the other one (the
+/// deposit's label there contradicts its own geometry, [`crate::deposition`]): the sequence, and
+/// those residues as `changed` (path, deposited residue, residue with the other anomer).
+pub fn with_anomers_flipped(deposited: &str, paths: &BTreeSet<String>) -> Result<CorrectedTree> {
+    let mut seq = parse_glycam(deposited)?;
+    let all = node_paths(&seq);
+    let mut changed = Vec::new();
+    for (k, path) in all.iter().enumerate() {
+        let node = &mut seq.nodes[k];
+        let other = match node.anomer {
+            'a' => 'b',
+            'b' => 'a',
+            _ => continue,
+        };
+        if !paths.contains(path) {
+            continue;
+        }
+        changed.push((
+            path.clone(),
+            format!("{}{}", node.name, node.anomer),
+            format!("{}{other}", node.name),
+        ));
+        node.anomer = other;
+    }
+    changed.sort();
+    let sequence = if changed.is_empty() {
+        deposited.to_string()
+    } else {
+        let keep: BTreeSet<String> = all.into_iter().collect();
+        let tail = if seq.aglycone == "ROH" { "-OH" } else { "-OME" };
+        write_node(&seq, seq.root, "r", tail, &keep, &mut BTreeMap::new())
+    };
+    Ok(CorrectedTree {
+        sequence,
+        changed,
+        ..CorrectedTree::default()
+    })
+}
+
 /// Minimum density of a built residue: fraction of the way from the bulk-solvent to the protein level.
 pub const DENSITY_GATE: f64 = 0.3;
 
@@ -1144,6 +1183,22 @@ pub fn rmsd_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anomers_flipped_at_the_given_paths_only() {
+        let paths: BTreeSet<String> = ["r"].iter().map(|s| s.to_string()).collect();
+        let t = with_anomers_flipped("DGalpb1-3DGalpNAcb1-OH", &paths).unwrap();
+        assert_eq!(t.sequence, "DGalpb1-3DGalpNAca1-OH");
+        assert_eq!(
+            t.changed,
+            vec![("r".into(), "DGalpNAcb".into(), "DGalpNAca".into())]
+        );
+        assert!(t.relinked.is_empty() && t.moved.is_empty());
+        // nothing to change: the deposit's own string
+        let none = with_anomers_flipped("DManpa1-OH", &BTreeSet::new()).unwrap();
+        assert_eq!(none.sequence, "DManpa1-OH");
+        assert!(none.changed.is_empty());
+    }
 
     #[test]
     fn pruned_sequence_keeps_the_connected_subtree() {
