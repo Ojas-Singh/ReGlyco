@@ -85,6 +85,15 @@ pub struct PlacedCandidate {
     pub value: f64,
     /// RMSD of its relaxed first sugar to the chosen one's (Å).
     pub rmsd_to_chosen: Option<f64>,
+    /// The three terms the choice weighs beside the energy: the packer's χ1
+    /// density plus its χ2 density, the same with the amide flipped, and the
+    /// backbone prior.
+    #[serde(default)]
+    pub terms: [f64; 3],
+    /// The relaxed first sugar (the fourteen heavy atoms, as in
+    /// [`Placement::root`]); `None` if it could not be relaxed.
+    #[serde(default)]
+    pub root: Option<[[f64; 3]; 14]>,
 }
 
 /// Where the first sugar goes.
@@ -454,6 +463,12 @@ pub fn place(
             energy: energies[k],
             value: values[k],
             rmsd_to_chosen: relaxed[k].as_ref().map(root_rmsd),
+            terms: [
+                terms[k][0] + terms[k][1],
+                terms[k][0] + terms[k][2],
+                terms[k][3],
+            ],
+            root: relaxed[k].as_ref().map(|result| result.root.map(v3)),
         })
         .collect::<Vec<_>>();
     let agreement = candidates

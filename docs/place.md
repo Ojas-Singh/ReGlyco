@@ -119,6 +119,31 @@ ring off the chair. A site takes about 30 to 70 s on four threads
 (`parity/place_run.py` and `parity/place_compare.py` in GlycoRepack rerun the
 comparison).
 
+## The four weights were refitted on this port's packing, and kept
+
+The weights of step 4 were fitted in the pipeline, on its own packing of the
+148 development sites. Refitting them the same way on this port's packing
+(listwise fit to the relaxed poses' RMSD, five-fold cross-validation by
+sequence cluster with the pipeline's folds) does not help:
+
+| 148 development sites | mean (Å) | median (Å) | under 2 Å (%) |
+|---|---|---|---|
+| first candidate, relaxed (no choice) | 2.103 | 1.404 | 66.2 |
+| frozen weights | 1.693 | 1.177 | 76.4 |
+| refit, held out | 1.808 | 1.307 | 70.9 |
+| refit on all 148, in sample | 1.717 | 1.220 | 74.3 |
+| best of the five | 1.056 | 0.848 | 92.6 |
+
+Held out, the refit is 0.12 Å worse than the frozen weights (95% interval
+−0.01 to +0.25), and on the 157 sites the weights refitted on all 148 give
+1.937 Å against 1.908 Å (difference +0.01, −0.07 to +0.11). The frozen
+weights stay. The distance to the pipeline on the development sites is
+therefore not in the weights; what is left is the choice itself, which picks
+well short of the best of the five on either packing.
+
+Each candidate in `placement.json` carries its three terms and its relaxed
+sugar, which is what the refit reads (`parity/place_refit.py` in GlycoRepack).
+
 ## Limits
 
 - Asparagine and GlcNAc only. Other attachment sites are built as before.
