@@ -59,6 +59,7 @@ members = [
     "crates/reglyco-ensemble",
     "crates/reglyco-glycoflow",
     "crates/reglyco-refine",
+    "crates/reglyco-packer",
     "crates/reglyco-relax",
     "crates/reglyco-repack",
     "crates/reglyco-report",

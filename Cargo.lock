@@ -4249,6 +4249,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reglyco-packer"
+version = "0.2.3"
+dependencies = [
+ "libm",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "reglyco-pdf-wasm"
 version = "0.1.0"
 dependencies = [
