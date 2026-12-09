@@ -269,6 +269,27 @@ impl<'a> Fitter<'a> {
         Ok((fit, assessed))
     }
 
+    /// The glycan `sequence` at these atoms (by tree path and GLYCAM name), as [`Self::place`].
+    fn place_atoms(
+        &self,
+        sequence: &str,
+        atoms: &BTreeMap<(String, String), V3>,
+        torsions: Option<&[f64]>,
+    ) -> Result<(SiteFit, Assessed), Error> {
+        let input = self.input(None);
+        let request = SiteRequest {
+            residue: self.residue.clone(),
+            sequence: Some(sequence.to_string()),
+        };
+        let atoms = KnownAtoms {
+            atoms: atoms.clone(),
+            rigid: BTreeSet::new(),
+        };
+        let fit = place_one(&input, &request, self.protein, &atoms, torsions)?;
+        let assessed = assess(&fit, self.map, &self.options);
+        Ok((fit, assessed))
+    }
+
     /// The glycan `sequence` at the atoms of a final model: no search and no refinement.
     fn place(&self, sequence: &str, model: &Final) -> Result<(SiteFit, Assessed), Error> {
         let input = self.input(None);
@@ -1161,7 +1182,32 @@ fn fit_site(
     }
     .without(&errors);
     let t0 = Instant::now();
+    // round 3 (`PDBWIDE_KEEP_UNSUPPORTED=1`): a deposit none of whose residues the map holds, with no
+    // chemistry error, is the model as deposited: it is placed and assessed (no search), and the
+    // fit, which could only move residues the map says nothing about, is not run
+    let mut early: Option<(SiteFit, Assessed)> = None;
+    if rescore.is_none()
+        && number("PDBWIDE_KEEP_UNSUPPORTED").is_some_and(|v| v != 0.0)
+        && errors.is_empty()
+        && corrected.changed.is_empty()
+        && corrected.relinked.is_empty()
+        && true
+    {
+        if let Ok((f, a)) = fitter.place_atoms(&corrected.sequence, &deposited_atoms, None) {
+            let b = &f.outcome.basins[f.outcome.best];
+            let none_held = residue_paths(&f).iter().all(|p| {
+                !a.statistical.contains(p) && a.density.get(p).is_none_or(|d| *d < DENSITY_GATE)
+            });
+            let trans = !n_linked || b.pose.psi.to_degrees().abs() >= 90.0;
+            let link_ok = !n_linked || asn_link_error(link_at(&f.problem, &b.x)).is_none();
+            if none_held && trans && link_ok {
+                early = Some((f, a));
+            }
+        }
+    }
+    let early_kept = early.is_some();
     let (mut fit, mut assessed) = match rescore {
+        None if early.is_some() => early.take().expect("checked above"),
         None => fitter.fit(&corrected.sequence, Some(known))?,
         Some(r) => fitter.place(&corrected.sequence, r)?,
     };
@@ -1486,13 +1532,21 @@ fn fit_site(
                     && assessed.density.get(p).is_none_or(|f| *f < DENSITY_GATE)
             });
         let reason = listed.or(unsupported.then_some("no deposited residue is held by the map"));
+        if early_kept {
+            comparison["from_deposit"] = json!(true);
+            keep_deposit = json!({
+                "reason": "no deposited residue is held by the map", "kept": true,
+                "shortcut": "the deposit placed and assessed, no search",
+            });
+            forced = true;
+        }
         let known = fit
             .outcome
             .order
             .iter()
             .copied()
             .find(|&i| fit.outcome.basins[i].from_known);
-        if let (Some(reason), Some(k)) = (reason, known) {
+        if let (Some(reason), Some(k), false) = (reason, known, early_kept) {
             let mut why: Vec<String> = errors
                 .iter()
                 .map(|(p, e)| match e {
