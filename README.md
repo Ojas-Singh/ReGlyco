@@ -190,6 +190,20 @@ Add `--obc2` for the more expensive solvent-aware OBC2 GBSA objective. It is
 deliberately opt-in because its global solvent derivatives are much slower on
 large proteins.
 
+Repair the N-glycans a model already has, for example an AlphaFold 3
+co-fold: every glycan stays where it is, and clashes of the first sugar, a
+twisted Asn–GlcNAc amide and a short N–C1 bond are put right by a restrained
+OBC2 minimization around each site (about ten seconds a site):
+
+```console
+cargo run --release -- repair \
+  --input cofold.pdb \
+  --output example-output/cofold-repaired
+```
+
+`repair.json` lists each site before and after. The method, its comparison
+with the reference pipeline and its limits are in [docs/repair.md](docs/repair.md).
+
 Density fitting (`refine --objective density`) fits the glycan of known
 sequence at each `--replace-glycan` site into a CCP4/MRC map with the GlycoFlow
 flow model (crate `reglyco-glycoflow`). The GlycoFlow model (`glycoflow.safetensors`,

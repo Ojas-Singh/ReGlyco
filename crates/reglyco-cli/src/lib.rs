@@ -27,6 +27,7 @@ use reglyco_ensemble::{
     search_with_progress, steric_site_scores,
 };
 use reglyco_refine::{RefineProgress, RefineRequest, refine_with_progress};
+use reglyco_relax::repair::{RepairOptions, RepairOutcome, repair};
 use reglyco_relax::{MovableSelection, RelaxOptions, RelaxProgress, relax_with_progress};
 use reglyco_report::{
     ClusterObservation, DensityAnalysis, DensitySiteAnalysis, EnsembleAnalysis, Provenance,
@@ -61,6 +62,10 @@ enum Command {
     Search(SearchArgs),
     /// Minimize an already assembled structure in vacuum or with opt-in OBC2 GBSA.
     Relax(RelaxArgs),
+    /// Repair the N-glycans a model already has (a co-folded prediction, a deposit): the pose
+    /// is kept, and clashes of the first sugar, the Asn–GlcNAc amide and the N–C1 bond are put
+    /// right with a restrained OBC2 minimization around each site.
+    Repair(RepairArgs),
     /// Run search, build, parameterization, and relaxation (`--objective steric`), or fit the
     /// glycans at `--replace-glycan` sites into a density map with GlycoFlow
     /// (`--objective density`).
@@ -454,6 +459,31 @@ struct RelaxArgs {
 }
 
 #[derive(Debug, Args)]
+struct RepairArgs {
+    #[arg(long)]
+    input: PathBuf,
+    /// Directory for structure.pdb and repair.json.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Tether of every free heavy atom to its starting position (kcal/mol/Å²).
+    #[arg(long, default_value_t = RepairOptions::default().heavy_restraint)]
+    heavy_restraint: f64,
+    /// Restraint of the Asn–GlcNAc amide to planar (kcal/mol/rad²); 0 turns it off.
+    #[arg(long, default_value_t = RepairOptions::default().amide_restraint)]
+    amide_restraint: f64,
+    /// Protein within this distance of the anchor's CB is part of the minimized system (Å).
+    #[arg(long, default_value_t = RepairOptions::default().crop_radius)]
+    crop_radius: f64,
+    #[arg(long, default_value_t = RepairOptions::default().max_iterations)]
+    max_iterations: usize,
+    /// Minimize in vacuum instead of OBC2 implicit solvent.
+    #[arg(long)]
+    vacuum: bool,
+    #[arg(long)]
+    overwrite: bool,
+}
+
+#[derive(Debug, Args)]
 struct RefineArgs {
     #[command(flatten)]
     common: SearchCommon,
@@ -607,6 +637,7 @@ pub fn run_with_version(version: &'static str) -> anyhow::Result<()> {
         Command::Ensemble(arguments) => run_ensemble(arguments),
         Command::Search(arguments) => run_search(arguments),
         Command::Relax(arguments) => run_relax(arguments),
+        Command::Repair(arguments) => run_repair(arguments),
         Command::Refine(arguments) => run_refine(arguments),
         Command::Scan(arguments) => run_scan(arguments),
         Command::Validate(arguments) => run_validate(arguments),
@@ -1278,6 +1309,75 @@ fn run_relax(arguments: RelaxArgs) -> anyhow::Result<()> {
         structure_path.display()
     );
     eprintln!("relax: complete in {:.1}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn run_repair(arguments: RepairArgs) -> anyhow::Result<()> {
+    let started = Instant::now();
+    check_output(&arguments.output.join("structure.pdb"), arguments.overwrite)?;
+    eprintln!("repair: reading {}", arguments.input.display());
+    let structure = read_pdb(&arguments.input, &dry_options(arguments.overwrite))?;
+    let options = RepairOptions {
+        heavy_restraint: arguments.heavy_restraint,
+        amide_restraint: arguments.amide_restraint,
+        crop_radius: arguments.crop_radius,
+        max_iterations: arguments.max_iterations,
+        obc2: !arguments.vacuum,
+        ..RepairOptions::default()
+    };
+    let result = repair(&structure, &options, |event| {
+        eprintln!(
+            "repair: site {} of {} ({})",
+            event.index + 1,
+            event.total,
+            event.anchor
+        );
+    })?;
+    if result.sites.is_empty() {
+        anyhow::bail!("no N-glycan was found: no asparagine ND2 is bonded to a sugar C1");
+    }
+    for site in &result.sites {
+        match &site.outcome {
+            RepairOutcome::Repaired {
+                before,
+                after,
+                root_shift,
+                ..
+            } => eprintln!(
+                "repair: {}: overlap {:.2} -> {:.2} A, amide {:.0} -> {:.0} deg from planar, \
+                 N-C1 {:.3} -> {:.3} A, first sugar moved {:.2} A",
+                site.site.anchor,
+                before.glycan_overlap,
+                after.glycan_overlap,
+                before.amide_deviation,
+                after.amide_deviation,
+                before.link_bond,
+                after.link_bond,
+                root_shift
+            ),
+            RepairOutcome::Kept { reason } => {
+                eprintln!("repair: {} kept its pose: {reason}", site.site.anchor);
+            }
+        }
+    }
+    prepare_output(&arguments.output)?;
+    let structure_path = arguments.output.join("structure.pdb");
+    write_pdb(&result.structure, &structure_path)?;
+    write_json(
+        arguments.output.join("repair.json"),
+        &serde_json::json!({ "options": options, "sites": result.sites }),
+    )?;
+    eprintln!(
+        "repair: {} of {} site(s) repaired, written to {} in {:.1}s",
+        result
+            .sites
+            .iter()
+            .filter(|site| matches!(site.outcome, RepairOutcome::Repaired { .. }))
+            .count(),
+        result.sites.len(),
+        structure_path.display(),
+        started.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 

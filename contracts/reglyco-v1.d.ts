@@ -142,6 +142,28 @@ export interface TorsionClusterDistribution {
   key: string; site?: string; glycanIndex?: number; branchPath: string[]; linkage: string;
   frames: number; unassignedFrames: number; clusters: TorsionClusterComparison[];
 }
+/** Geometry of one N-glycosylation site that a reader can judge. */
+export interface RepackSiteGeometry {
+  /** Largest van der Waals overlap (Å) of the first sugar or the Asn amide with the rest of the protein; above 0.6 it is a severe clash. */
+  root_overlap: number;
+  /** The same for the whole glycan. */
+  glycan_overlap: number;
+  /** Degrees of the CB–CG–ND2–C1 dihedral from planar; above 15 the amide is twisted. */
+  amide_deviation: number;
+  /** ND2–C1 distance (Å). */
+  link_bond: number;
+  /** CG–ND2–C1 angle (degrees). */
+  link_angle: number;
+  /** Degrees of the worst pyranose ring from the nearer chair pole (Cremer–Pople θ; ⁴C₁ or ¹C₄); 90 is a boat or a skew. */
+  worst_ring_theta: number;
+}
+export interface RepackResidue { chain: string; number: number; insertion_code?: string | null }
+export type RepackSite = { site: { anchor: RepackResidue; glycan: RepackResidue[] } } & (
+  | { status: 'repaired'; before: RepackSiteGeometry; after: RepackSiteGeometry; root_shift: number; glycan_shift: number; neighbours: RepackResidue[]; glycan_residues: number; iterations: number; converged: boolean }
+  | { status: 'kept'; reason: string }
+);
+/** `analysis.repack` of a run with `options.repack`. */
+export interface RepackAnalysis { method: string; options: Record<string, unknown>; sites: RepackSite[] }
 export interface ReportAnalysis {
   torsionReferences?: TorsionReference[]; torsionObservations?: TorsionObservation[];
   attachmentReferences?: AttachmentReference[]; attachmentObservations?: AttachmentTorsionObservation[];
@@ -165,6 +187,13 @@ export interface ReGlycoOptions {
   /** Search budget selection for attachment Build/Ensemble workflows. */
   searchBudgetMode?: SearchBudgetMode;
   postRelax: boolean; scanRotamers: boolean;
+  /**
+   * Repack the attachment sites: a Build repairs the N-glycans it built, and `relax` repairs the
+   * ones its input already has (a co-folded model, a deposit). The pose is kept; clashes of the
+   * first sugar, the Asn–GlcNAc amide and the N–C1 bond are put right. `analysis.repack` lists
+   * every site ({@link RepackAnalysis}); the coordinates before are the `pre-repack.pdb` artifact.
+   */
+  repack?: boolean;
   ensembleFrames: number; ensembleTemperatureK: number;
   ensembleMhChains: number; ensembleBurnInSweeps: number;
   ensembleThinningAccepted: number; calculateSasa: boolean;
