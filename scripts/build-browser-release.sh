@@ -108,6 +108,25 @@ printf '%s\n' \
   '  }' \
   '}' > "${release_dir}/manifest.json"
 
+# The side-chain packer's weights (Place). They are not in the repository:
+# REGLYCO_PACKER_WEIGHTS names the file, which must be the one pinned in
+# crates/reglyco-packer/weights.json. Without it the bundle has no packer and
+# a Build places nothing.
+if [[ -n "${REGLYCO_PACKER_WEIGHTS:-}" ]]; then
+  python3 - "${REGLYCO_PACKER_WEIGHTS}" "${workspace_dir}/crates/reglyco-packer/weights.json" "${release_dir}" <<'PYPACKER'
+import hashlib,json,shutil,sys
+from pathlib import Path
+source,pin,root=Path(sys.argv[1]),json.loads(Path(sys.argv[2]).read_text()),Path(sys.argv[3])
+data=source.read_bytes();digest=hashlib.sha256(data).hexdigest()
+if digest!=pin['sha256'] or len(data)!=pin['bytes']:
+    sys.exit(f"{source} is not the pinned packer weights (sha256 {digest}, {len(data)} bytes)")
+(root/'packer').mkdir(exist_ok=True);shutil.copyfile(source,root/'packer'/pin['file'])
+p=root/'manifest.json';m=json.loads(p.read_text())
+m['artifacts']['packer']={'file':f"packer/{pin['file']}",'sha256':digest,'bytes':len(data)}
+p.write_text(json.dumps(m,indent=2)+'\n')
+PYPACKER
+fi
+
 python3 - "${release_dir}" <<'PYGPU'
 import hashlib,json,sys
 from pathlib import Path

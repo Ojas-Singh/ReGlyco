@@ -238,3 +238,41 @@ impl Packer {
         Probe { chi1, chi2 }
     }
 }
+
+/// Names of the atom14 slots of a residue type (AlphaFold's order): N, CA, C,
+/// O, CB, then the side chain. Slots the type lacks are empty.
+pub fn atom14_names(residue_type: usize) -> [&'static str; 14] {
+    const NAMES: [&[&str]; 21] = [
+        &["N", "CA", "C", "O", "CB"],                           // A
+        &["N", "CA", "C", "O", "CB", "SG"],                     // C
+        &["N", "CA", "C", "O", "CB", "CG", "OD1", "OD2"],       // D
+        &["N", "CA", "C", "O", "CB", "CG", "CD", "OE1", "OE2"], // E
+        &[
+            "N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ",
+        ], // F
+        &["N", "CA", "C", "O"],                                 // G
+        &["N", "CA", "C", "O", "CB", "CG", "ND1", "CD2", "CE1", "NE2"], // H
+        &["N", "CA", "C", "O", "CB", "CG1", "CG2", "CD1"],      // I
+        &["N", "CA", "C", "O", "CB", "CG", "CD", "CE", "NZ"],   // K
+        &["N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"],       // L
+        &["N", "CA", "C", "O", "CB", "CG", "SD", "CE"],         // M
+        &["N", "CA", "C", "O", "CB", "CG", "OD1", "ND2"],       // N
+        &["N", "CA", "C", "O", "CB", "CG", "CD"],               // P
+        &["N", "CA", "C", "O", "CB", "CG", "CD", "OE1", "NE2"], // Q
+        &[
+            "N", "CA", "C", "O", "CB", "CG", "CD", "NE", "CZ", "NH1", "NH2",
+        ], // R
+        &["N", "CA", "C", "O", "CB", "OG"],                     // S
+        &["N", "CA", "C", "O", "CB", "OG1", "CG2"],             // T
+        &["N", "CA", "C", "O", "CB", "CG1", "CG2"],             // V
+        &[
+            "N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "CE2", "CE3", "NE1", "CZ2", "CZ3", "CH2",
+        ], // W
+        &[
+            "N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ", "OH",
+        ], // Y
+        &["N", "CA", "C", "O"],                                 // X
+    ];
+    let names = NAMES[residue_type];
+    std::array::from_fn(|slot| names.get(slot).copied().unwrap_or(""))
+}

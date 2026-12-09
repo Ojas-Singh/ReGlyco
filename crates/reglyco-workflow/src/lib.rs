@@ -29,7 +29,11 @@ use reglyco_ensemble::{
     sample_attached_ensemble_with_progress_cancel, search_with_progress_cancelled,
     steric_site_scores,
 };
-use reglyco_relax::repair::{RepairOptions, RepairOutcome, repair as repair_glycans};
+use reglyco_relax::place::{PlaceOptions, apply as apply_placement, place as place_root};
+use reglyco_relax::repair::{
+    RepairOptions, RepairOutcome, SEVERE_CLASH_OVERLAP, find_sites as find_n_glycans,
+    repair as repair_glycans, severe_partners,
+};
 use reglyco_relax::{MovableSelection, RelaxOptions, RelaxProgress, relax_with_progress};
 use reglyco_validate::{Severity, StericPolicy, ValidationFinding as NativeFinding, validate};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -549,6 +553,10 @@ pub struct EngineCapabilities {
     /// `options.repack` is honoured (Build and Relax).
     #[serde(default)]
     pub repack: bool,
+    /// A Build with `options.repack` and the `packer.safetensors` asset
+    /// places the first sugar of its N-glycans before it builds them.
+    #[serde(default)]
+    pub place: bool,
 }
 
 pub trait WorkflowControl {
@@ -590,6 +598,7 @@ pub fn capabilities(profile: ReGlycoProfile, threaded: bool) -> EngineCapabiliti
         threaded,
         pdf: false,
         repack: true,
+        place: true,
     }
 }
 
@@ -2324,6 +2333,140 @@ fn exportable_input_support_artifacts(
         .collect()
 }
 
+/// Judge the N-glycans of the exported model by the rule Repack reports by: a
+/// van der Waals overlap with the protein deeper than 0.6 Å is a clash. The
+/// search works with a plain distance; this is the verdict on what it built.
+fn append_strict_clashes(analysis: &mut Value, protein: &Structure, warnings: &mut Vec<String>) {
+    let glycans = find_n_glycans(protein);
+    let mut clashing = 0;
+    let Some(sites) = analysis
+        .get_mut("searchDiagnostics")
+        .and_then(|diagnostics| diagnostics.get_mut("sites"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for entry in sites {
+        let Ok(site) = serde_json::from_value::<GlycosylationSite>(entry["site"].clone()) else {
+            continue;
+        };
+        let Some(glycan) = glycans.iter().find(|glycan| glycan.anchor == site.residue) else {
+            continue;
+        };
+        let partners = severe_partners(protein, glycan);
+        clashing += usize::from(!partners.is_empty());
+        entry["severeClash"] = json!(!partners.is_empty());
+        entry["vdwOverlap"] = json!(partners.first().map(|(_, overlap)| *overlap));
+        entry["severePartners"] = json!(
+            partners
+                .iter()
+                .map(|(residue, _)| residue.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+    if clashing > 0 {
+        warnings.push(format!(
+            "{clashing} N-glycan{} overlap the protein by more than {SEVERE_CLASH_OVERLAP} Å (van der Waals radii).",
+            if clashing == 1 { "" } else { "s" }
+        ));
+    }
+}
+
+/// Name of the asset that carries the side-chain packer's weights.
+pub const PACKER_ASSET: &str = "packer.safetensors";
+
+/// Half-width given to a placed site's attachment angles in the search (degrees).
+const PLACED_ANGLE_SIGMA: f64 = 3.0;
+
+/// Place the first sugar at every asparagine that is about to be built on,
+/// write the placed side chains into `protein` and hold the search to the
+/// placed attachment angles at those sites, so that it only chooses the
+/// conformer of the rest of the glycan. Needs the packer's weights among the
+/// assets; without them nothing is placed and the builder works as before.
+fn place_sites(
+    protein: &mut Structure,
+    sites: &mut [SearchSite],
+    assets: &InputAssets,
+    warnings: &mut Vec<String>,
+    control: &mut impl WorkflowControl,
+) -> Result<Option<Value>> {
+    let Some(AssetData::Bytes(weights)) = assets.get(PACKER_ASSET) else {
+        return Ok(None);
+    };
+    let packer = reglyco_packer::Packer::load(weights)
+        .map_err(|error| WorkflowError::Invalid(format!("{PACKER_ASSET}: {error}")))?;
+    let options = PlaceOptions::default();
+    let names = protein
+        .residues()
+        .into_iter()
+        .map(|residue| (residue.id, residue.name))
+        .collect::<BTreeMap<_, _>>();
+    let targets = sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| {
+            names.get(&site.site.residue).is_some_and(|name| {
+                matches!(name.trim().to_ascii_uppercase().as_str(), "ASN" | "NLN")
+            })
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let mut report = Vec::new();
+    for (done, index) in targets.iter().enumerate() {
+        if control.cancelled() {
+            return Err(WorkflowError::Cancelled);
+        }
+        let anchor = sites[*index].site.residue.clone();
+        control.progress(ProgressEvent {
+            stage: "place".into(),
+            message: format!("Placing the first sugar at {anchor}…"),
+            current: Some(done + 1),
+            total: Some(targets.len()),
+            fraction: Some(done as f64 / targets.len().max(1) as f64),
+        });
+        match place_root(protein, &anchor, &packer, &options) {
+            Ok(placement) => {
+                let cb = protein
+                    .find_atom(&anchor, "CB")
+                    .and_then(|atom| protein.atom(atom))
+                    .map(|atom| [atom.position.x, atom.position.y, atom.position.z]);
+                let Some(cb) = cb else { continue };
+                apply_placement(protein, &placement)?;
+                let (phi, psi) = placement.linkage_angles(cb);
+                let pinned = |mean_degrees: f64| {
+                    vec![VonMisesComponent {
+                        mean_degrees,
+                        concentration: 1.0 / PLACED_ANGLE_SIGMA.to_radians().powi(2),
+                        weight: 1.0,
+                    }]
+                };
+                for conformer in &mut sites[*index].ensemble.conformers {
+                    conformer.priors = reglyco_core::LinkagePrior {
+                        phi: pinned(phi),
+                        psi: pinned(psi),
+                    };
+                }
+                report
+                    .push(json!({ "anchor": anchor, "status": "placed", "placement": placement }));
+            }
+            Err(error) => {
+                warnings.push(format!("{anchor} was built without placement: {error}"));
+                report.push(
+                    json!({ "anchor": anchor, "status": "kept", "reason": error.to_string() }),
+                );
+            }
+        }
+    }
+    if report.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "method": "glycorepack_place_v1",
+        "options": options,
+        "sites": report,
+    })))
+}
+
 /// Repack the N-glycans of `protein` in place and record, per site, what
 /// was wrong and what is right now. A site that cannot be repaired keeps its
 /// coordinates and says why; the run goes on.
@@ -2763,7 +2906,16 @@ pub async fn execute_with_control(
             }
         }
         WorkflowId::Uniprot | WorkflowId::SiteBuild => {
-            let sites = search_sites(request, assets, &protein)?;
+            let mut sites = search_sites(request, assets, &protein)?;
+            // The report compares attachment angles with the sites' own
+            // distributions, not with the narrow ones a placement leaves.
+            let reference_sites = (request.options.repack && assets.contains_key(PACKER_ASSET))
+                .then(|| sites.clone());
+            let placed = if request.options.repack {
+                place_sites(&mut protein, &mut sites, assets, &mut warnings, control)?
+            } else {
+                None
+            };
             let search_budget = resolved_attachment_budget(request, &protein, &sites)?;
             emit(
                 control,
@@ -2785,7 +2937,11 @@ pub async fn execute_with_control(
                 None,
                 None,
             )?;
-            let config = attachment_search_config_with_budget(request, &search_budget);
+            let mut config = attachment_search_config_with_budget(request, &search_budget);
+            if placed.is_some() {
+                // A placed asparagine keeps the side chain it was placed with.
+                config.scan_rotamers = false;
+            }
             emit(
                 control,
                 "search",
@@ -2911,6 +3067,9 @@ pub async fn execute_with_control(
                 .collect();
             analysis = serde_json::to_value(&outcome)?;
             analysis["searchBudget"] = serde_json::to_value(&search_budget)?;
+            if let Some(placed) = placed {
+                analysis["place"] = placed;
+            }
             append_build_search_diagnostics(
                 &mut analysis,
                 &outcome,
@@ -2918,7 +3077,12 @@ pub async fn execute_with_control(
                 &sites,
                 &outcome.clash_partners,
             );
-            append_attachment_reference_data(&mut analysis, &protein, &sites, &outcome.sites);
+            append_attachment_reference_data(
+                &mut analysis,
+                &protein,
+                reference_sites.as_deref().unwrap_or(&sites),
+                &outcome.sites,
+            );
             protein = built.structure;
             append_attachment_observations_from_results(
                 &mut analysis,
@@ -2958,6 +3122,7 @@ pub async fn execute_with_control(
                     control,
                 )?;
             }
+            append_strict_clashes(&mut analysis, &protein, &mut warnings);
             // Analyze the coordinates that will actually be exported.  The
             // search outcome may have been scored before a requested final
             // relaxation, so reusing that decomposition would describe a

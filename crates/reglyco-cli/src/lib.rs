@@ -27,6 +27,7 @@ use reglyco_ensemble::{
     search_with_progress, steric_site_scores,
 };
 use reglyco_refine::{RefineProgress, RefineRequest, refine_with_progress};
+use reglyco_relax::place::{PlaceOptions, place};
 use reglyco_relax::repair::{RepairOptions, RepairOutcome, repair};
 use reglyco_relax::{MovableSelection, RelaxOptions, RelaxProgress, relax_with_progress};
 use reglyco_report::{
@@ -66,6 +67,10 @@ enum Command {
     /// is kept, and clashes of the first sugar, the Asn–GlcNAc amide and the N–C1 bond are put
     /// right with a restrained OBC2 minimization around each site.
     Repair(RepairArgs),
+    /// Place the first sugar of an N-glycan on an asparagine that has none: the side-chain packer
+    /// (LigandMPNN's) says where the asparagine would point, 720 poses are scored, five are relaxed
+    /// with their neighbours and one is chosen.
+    Place(PlaceArgs),
     /// Run search, build, parameterization, and relaxation (`--objective steric`), or fit the
     /// glycans at `--replace-glycan` sites into a density map with GlycoFlow
     /// (`--objective density`).
@@ -459,6 +464,27 @@ struct RelaxArgs {
 }
 
 #[derive(Debug, Args)]
+struct PlaceArgs {
+    #[arg(long)]
+    input: PathBuf,
+    /// The asparagine, as CHAIN:NUMBER.
+    #[arg(long)]
+    site: String,
+    /// `packer.safetensors`: the weights of LigandMPNN's side-chain packer.
+    #[arg(long)]
+    packer: PathBuf,
+    /// Directory for placement.json.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Rebuild every side chain around the site with the packer before scoring, as the benchmark
+    /// does; without it the structure's own side chains are kept.
+    #[arg(long)]
+    repack_pocket: bool,
+    #[arg(long)]
+    overwrite: bool,
+}
+
+#[derive(Debug, Args)]
 struct RepairArgs {
     #[arg(long)]
     input: PathBuf,
@@ -638,6 +664,7 @@ pub fn run_with_version(version: &'static str) -> anyhow::Result<()> {
         Command::Search(arguments) => run_search(arguments),
         Command::Relax(arguments) => run_relax(arguments),
         Command::Repair(arguments) => run_repair(arguments),
+        Command::Place(arguments) => run_place(arguments),
         Command::Refine(arguments) => run_refine(arguments),
         Command::Scan(arguments) => run_scan(arguments),
         Command::Validate(arguments) => run_validate(arguments),
@@ -1309,6 +1336,48 @@ fn run_relax(arguments: RelaxArgs) -> anyhow::Result<()> {
         structure_path.display()
     );
     eprintln!("relax: complete in {:.1}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn run_place(arguments: PlaceArgs) -> anyhow::Result<()> {
+    let started = Instant::now();
+    check_output(
+        &arguments.output.join("placement.json"),
+        arguments.overwrite,
+    )?;
+    let (chain, number) = arguments
+        .site
+        .split_once(':')
+        .and_then(|(chain, number)| Some((chain.to_string(), number.parse::<i32>().ok()?)))
+        .ok_or_else(|| anyhow::anyhow!("--site is CHAIN:NUMBER, for example A:123"))?;
+    let anchor = ResidueId {
+        chain,
+        number,
+        insertion_code: None,
+    };
+    let structure = read_pdb(&arguments.input, &dry_options(arguments.overwrite))?;
+    let packer = reglyco_packer::Packer::load(&std::fs::read(&arguments.packer)?)?;
+    let options = PlaceOptions {
+        repack_pocket: arguments.repack_pocket,
+        ..PlaceOptions::default()
+    };
+    let placement = place(&structure, &anchor, &packer, &options)?;
+    eprintln!(
+        "place: {}: chi1 {:.0}, chi2 {:.0}, phi {:.0} deg; candidate {} of {} chosen, {} agree; overlap {:.2} A",
+        anchor,
+        placement.chi1,
+        placement.chi2,
+        placement.phi,
+        placement.chosen + 1,
+        placement.candidates.len(),
+        placement.agreement,
+        placement.overlap
+    );
+    prepare_output(&arguments.output)?;
+    write_json(
+        arguments.output.join("placement.json"),
+        &serde_json::json!({ "options": options, "seconds": started.elapsed().as_secs_f64(), "placement": placement }),
+    )?;
     Ok(())
 }
 
