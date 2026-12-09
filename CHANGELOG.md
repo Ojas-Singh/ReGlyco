@@ -64,6 +64,14 @@
 - Binary assets given as a `Uint8Array` are read (they did not match
   `AssetData` before).
 
+### Place: candidates on record
+
+- Each candidate of a placement records the three terms the choice weighs
+  beside the energy and its relaxed first sugar (`terms`, `root`).
+- The four weights of the choice were refitted on this port's own packing of
+  the 148 development sites and kept as they are: held out, the refit is
+  0.12 Å worse than the frozen weights (`docs/place.md`).
+
 ### GlcNAc scan
 
 - The scan returns its model: the output structure carries a GlcNAc on every
