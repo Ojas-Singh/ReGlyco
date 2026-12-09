@@ -20,6 +20,20 @@
   apart; severe first-sugar clashes 14.9% → 0%, N–C1 1.353 → 1.433 Å) about
   ten times faster. `docs/repair.md` has the table and the limits.
 
+### Placement of the first sugar (`reglyco-repack`)
+
+- New crate `reglyco-repack`: the deterministic part of GlycoRepack's "Mode A"
+  for an asparagine with GlcNAc. 720 candidate poses over χ1, χ2 and the
+  glycosidic φ, sixteen terms per pose against the packed pocket, the fixed
+  scorer, a diverse short list of twelve, and the final choice among relaxed
+  candidates. Its constants are exported from the GlycoRepack pipeline
+  (`crates/reglyco-repack/data/PROVENANCE.md`).
+- Held to the pipeline: over its two open benchmark sets (283 sites) every
+  term agrees to rounding and the short list is the same at every site; the
+  final choice is the same at all 157 sites of the deposited-backbone set.
+- Nothing calls it yet: running the side-chain packer and wiring it into a
+  Build come next.
+
 ### Browser report
 
 - The PDF report follows the on-page report: a headline of what was made, one
