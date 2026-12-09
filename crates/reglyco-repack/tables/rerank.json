@@ -1,0 +1,1 @@
+{"terms":["-min(E - E_min, cap)","packer_chi1 + packer_2nd","packer_chi1 + packer_2nd_flip","bb_prior"],"weights":[0.11224796208959269,0.04658263769680891,0.048438994914244915,0.13373696594644066],"energy_cap":50.0,"candidates":5,"source_sha256":"cc0e923d750c7f810f9dac35319e0ce181f3e2ab3ea0f4c882772ce83c80853b"}

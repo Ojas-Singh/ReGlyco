@@ -4284,6 +4284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reglyco-repack"
+version = "0.2.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "reglyco-report"
 version = "0.2.3"
 dependencies = [
