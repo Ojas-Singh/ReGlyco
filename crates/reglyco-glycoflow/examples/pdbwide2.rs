@@ -1523,9 +1523,10 @@ fn fit_site(
     let mut keep_deposit = Value::Null;
     let mut forced = false;
     if rescore.is_none() {
-        let listed = round3_list("PDBWIDE_KEEP_DEPOSIT")
-            .get(name)
-            .and_then(|r| r.as_str());
+        // a listed site: a reason, or {"reason", "unconditional": true} (kept whatever the deposit's chemistry)
+        let entry = round3_list("PDBWIDE_KEEP_DEPOSIT").get(name);
+        let listed = entry.and_then(|r| r.as_str().or_else(|| r["reason"].as_str()));
+        let unconditional = entry.is_some_and(|r| r["unconditional"] == true);
         let unsupported = number("PDBWIDE_KEEP_UNSUPPORTED").is_some_and(|v| v != 0.0)
             && deposit_paths.iter().all(|p| {
                 !assessed.statistical.contains(p)
@@ -1578,7 +1579,7 @@ fn fit_site(
                     why.push(format!("link {measure}"));
                 }
             }
-            if why.is_empty() {
+            if why.is_empty() || unconditional {
                 let rejected = json!({
                     "loglik": comparison["fit"]["loglik"], "objective": comparison["fit"]["objective"],
                     "rmsd": comparison["rmsd"], "deposit_loglik": comparison["deposit"]["loglik"],
@@ -1610,7 +1611,7 @@ fn fit_site(
                     record["rejected"] = rejected.clone();
                     stages.push(record);
                 }
-                keep_deposit = json!({"reason": reason, "kept": true, "rejected": rejected});
+                keep_deposit = json!({"reason": reason, "kept": true, "unconditional": unconditional, "deposit_chemistry": why, "rejected": rejected});
                 forced = true;
             } else {
                 keep_deposit = json!({"reason": reason, "kept": false, "deposit_chemistry": why});
