@@ -27,6 +27,14 @@ pub const CCD_TO_GLYCAM: &[(&str, &str, char, u32)] = &[
     ("XYS", "DXylp", 'a', 1),
     ("SIA", "DNeup5Ac", 'a', 2),
     ("SLB", "DNeup5Ac", 'b', 2),
+    // residues of O-glycans of bacteria, fungi and protists that the model's library holds
+    ("RAM", "LRhap", 'a', 1),
+    ("GCU", "DGlcpA", 'a', 1),
+    ("AHR", "LAraf", 'a', 1),
+    ("FUB", "LAraf", 'b', 1),
+    ("GZL", "DGalf", 'b', 1),
+    ("B6D", "DBacp", 'b', 1),
+    ("KDO", "DKDOp", 'a', 2),
 ];
 
 /// PDB (CCD) atom name -> GLYCAM atom name where they differ (N-acetyl groups).
@@ -34,6 +42,15 @@ pub fn atom_rename(ccd: &str) -> &'static [(&'static str, &'static str)] {
     match ccd {
         "NAG" | "NDG" | "NGA" | "A2G" => &[("C7", "C2N"), ("C8", "CME"), ("O7", "O2N")],
         "SIA" | "SLB" => &[("C10", "C5N"), ("C11", "CME"), ("O10", "O5N")],
+        // N,N'-diacetylbacillosamine: the acetamido groups on C2 and C4
+        "B6D" => &[
+            ("C7", "C2N"),
+            ("C8", "C2M"),
+            ("O7", "O2N"),
+            ("C10", "C4N"),
+            ("C9", "C4M"),
+            ("O10", "O4N"),
+        ],
         _ => &[],
     }
 }
