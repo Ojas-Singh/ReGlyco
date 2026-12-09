@@ -366,7 +366,47 @@ pub enum AssetData {
     /// Serialized as a byte string: JSON still writes a number array, while
     /// serde-wasm-bindgen produces one `Uint8Array` instead of a JS array
     /// with one element per byte.
-    Bytes(#[serde(serialize_with = "serialize_asset_bytes")] Vec<u8>),
+    Bytes(
+        #[serde(
+            serialize_with = "serialize_asset_bytes",
+            deserialize_with = "deserialize_asset_bytes"
+        )]
+        Vec<u8>,
+    ),
+}
+
+/// Bytes arrive as a byte string (a `Uint8Array` through serde-wasm-bindgen)
+/// or as a sequence of numbers (JSON).
+fn deserialize_asset_bytes<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<u8>, D::Error> {
+    struct Bytes;
+    impl<'de> serde::de::Visitor<'de> for Bytes {
+        type Value = Vec<u8>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("bytes")
+        }
+        fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> std::result::Result<Vec<u8>, E> {
+            Ok(value.to_vec())
+        }
+        fn visit_byte_buf<E: serde::de::Error>(
+            self,
+            value: Vec<u8>,
+        ) -> std::result::Result<Vec<u8>, E> {
+            Ok(value)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut sequence: A,
+        ) -> std::result::Result<Vec<u8>, A::Error> {
+            let mut bytes = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
+            while let Some(byte) = sequence.next_element()? {
+                bytes.push(byte);
+            }
+            Ok(bytes)
+        }
+    }
+    deserializer.deserialize_any(Bytes)
 }
 
 fn serialize_asset_bytes<S: serde::Serializer>(
@@ -7424,6 +7464,14 @@ fn progress_refine(event: RefineProgress) -> ProgressEvent {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn binary_assets_read_from_json_numbers() {
+        let assets: InputAssets =
+            serde_json::from_str(r#"{"a.bin":[1,2,255],"b.txt":"text"}"#).unwrap();
+        assert!(matches!(&assets["a.bin"], AssetData::Bytes(bytes) if bytes == &[1, 2, 255]));
+        assert!(matches!(&assets["b.txt"], AssetData::Text(text) if text == "text"));
+    }
+
     use super::*;
     use glysys::{BuildOptions, GlycanTree, read_pdb_str};
 
