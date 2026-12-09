@@ -4162,6 +4162,7 @@ dependencies = [
  "reglyco-density",
  "reglyco-ensemble",
  "reglyco-glycoflow",
+ "reglyco-packer",
  "reglyco-refine",
  "reglyco-relax",
  "reglyco-report",
@@ -4249,6 +4250,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reglyco-packer"
+version = "0.2.3"
+dependencies = [
+ "libm",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "reglyco-pdf-wasm"
 version = "0.1.0"
 dependencies = [
@@ -4279,6 +4291,8 @@ dependencies = [
  "glysys-energy",
  "glysys-opt",
  "reglyco-core",
+ "reglyco-packer",
+ "reglyco-repack",
  "serde",
  "thiserror 2.0.19",
 ]
@@ -4374,6 +4388,7 @@ dependencies = [
  "reglyco-density",
  "reglyco-ensemble",
  "reglyco-glycoflow",
+ "reglyco-packer",
  "reglyco-refine",
  "reglyco-relax",
  "reglyco-saxs",

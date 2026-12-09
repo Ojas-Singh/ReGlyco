@@ -33,6 +33,7 @@ reglyco-build = { version = "0.2.3", path = "../reglyco-build" }
 reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
 reglyco-ensemble = { version = "0.2.3", path = "../reglyco-ensemble" }
 reglyco-relax = { version = "0.2.3", path = "../reglyco-relax" }
+reglyco-packer = { version = "0.2.3", path = "../reglyco-packer" }
 reglyco-validate = { version = "0.2.3", path = "../reglyco-validate", default-features = false }
 reglyco-refine = { version = "0.2.3", path = "../reglyco-refine", optional = true }
 reglyco-saxs = { version = "0.2.3", path = "../reglyco-saxs", optional = true }

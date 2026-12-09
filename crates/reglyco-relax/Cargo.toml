@@ -12,5 +12,7 @@ glysys.workspace = true
 glysys-energy.workspace = true
 glysys-opt.workspace = true
 reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
+reglyco-packer = { version = "0.2.3", path = "../reglyco-packer" }
+reglyco-repack = { version = "0.2.3", path = "../reglyco-repack" }
 serde.workspace = true
 thiserror.workspace = true

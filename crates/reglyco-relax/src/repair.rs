@@ -31,7 +31,7 @@ pub const SEVERE_CLASH_OVERLAP: f64 = 0.6;
 /// is reported as twisted.
 pub const TWISTED_AMIDE_DEGREES: f64 = 15.0;
 
-const BACKBONE: [&str; 5] = ["N", "CA", "C", "O", "OXT"];
+pub(crate) const BACKBONE: [&str; 5] = ["N", "CA", "C", "O", "OXT"];
 const RING: [&str; 6] = ["O5", "C1", "C2", "C3", "C4", "C5"];
 /// A covalent bond between heavy atoms of two residues is shorter than this.
 const LINK_DISTANCE: f64 = 1.9;
@@ -320,6 +320,54 @@ pub fn site_geometry(structure: &Structure, site: &RepairSite) -> Option<SiteGeo
         link_angle: angle(cg, nd2, c1).to_degrees(),
         worst_ring_theta,
     })
+}
+
+/// The amino acids a glycan overlaps by more than [`SEVERE_CLASH_OVERLAP`],
+/// each with its deepest overlap (Å), deepest first. This is the one clash
+/// rule of the engine's readouts: the builder's report and Repack's use it alike.
+pub fn severe_partners(structure: &Structure, site: &RepairSite) -> Vec<(ResidueId, f64)> {
+    let heavy = heavy_atoms(structure);
+    let names = structure
+        .residues()
+        .into_iter()
+        .map(|residue| (residue.id, residue.name))
+        .collect::<BTreeMap<_, _>>();
+    let mut mine = ["CG", "ND2", "OD1"]
+        .iter()
+        .filter_map(|name| {
+            Some((
+                atom_position(structure, &site.anchor, name)?,
+                vdw_radius(name)?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    for residue in &site.glycan {
+        mine.extend(
+            heavy
+                .get(residue)
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, at)| vdw_radius(name).map(|radius| (*at, radius))),
+        );
+    }
+    let mut partners = heavy
+        .iter()
+        .filter(|(id, _)| **id != site.anchor && names.get(*id).is_some_and(|name| !is_sugar(name)))
+        .filter_map(|(id, atoms)| {
+            let deepest = atoms
+                .iter()
+                .filter_map(|(name, at)| vdw_radius(name).map(|radius| (*at, radius)))
+                .flat_map(|(at, radius)| {
+                    mine.iter().map(move |(other, other_radius)| {
+                        radius + other_radius - distance(at, *other)
+                    })
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            (deepest > SEVERE_CLASH_OVERLAP).then(|| (id.clone(), deepest))
+        })
+        .collect::<Vec<_>>();
+    partners.sort_by(|a, b| b.1.total_cmp(&a.1));
+    partners
 }
 
 /// Repair one site. Returns the structure with the site's free atoms moved.
@@ -618,19 +666,19 @@ fn minimize_site(
     })
 }
 
-struct RepairObjective<'a> {
-    evaluator: EnergyEvaluator<'a>,
-    start: &'a [Vec3],
+pub(crate) struct RepairObjective<'a> {
+    pub(crate) evaluator: EnergyEvaluator<'a>,
+    pub(crate) start: &'a [Vec3],
     /// Offset of each atom among the movable ones, `usize::MAX` if fixed.
-    slot: Vec<usize>,
-    movable: &'a [usize],
-    tethered: &'a [usize],
-    heavy_restraint: f64,
-    amide: Option<([usize; 4], f64)>,
+    pub(crate) slot: Vec<usize>,
+    pub(crate) movable: &'a [usize],
+    pub(crate) tethered: &'a [usize],
+    pub(crate) heavy_restraint: f64,
+    pub(crate) amide: Option<([usize; 4], f64)>,
 }
 
 impl RepairObjective<'_> {
-    fn coordinates(&self, point: &[f64]) -> Vec<Vec3> {
+    pub(crate) fn coordinates(&self, point: &[f64]) -> Vec<Vec3> {
         let mut coordinates = self.start.to_vec();
         for (offset, atom) in self.movable.iter().enumerate() {
             coordinates[*atom] = Vec3 {
@@ -749,7 +797,7 @@ fn crop(structure: &Structure, anchor: &ResidueId, radius: f64) -> BTreeSet<Resi
     kept
 }
 
-fn residue_of_atoms(system: &ParameterizedSystem) -> Vec<ResidueId> {
+pub(crate) fn residue_of_atoms(system: &ParameterizedSystem) -> Vec<ResidueId> {
     let mut residue_of = vec![
         ResidueId {
             chain: String::new(),
@@ -798,7 +846,7 @@ fn atom_position(structure: &Structure, residue: &ResidueId, name: &str) -> Opti
     structure.atom_position(structure.find_atom(residue, name)?)
 }
 
-fn is_hydrogen_atom(element: &str, name: &str) -> bool {
+pub(crate) fn is_hydrogen_atom(element: &str, name: &str) -> bool {
     if element.trim().is_empty() {
         name.trim_start_matches(|c: char| c.is_ascii_digit())
             .starts_with('H')
@@ -807,7 +855,7 @@ fn is_hydrogen_atom(element: &str, name: &str) -> bool {
     }
 }
 
-fn is_amino_acid(name: &str) -> bool {
+pub(crate) fn is_amino_acid(name: &str) -> bool {
     !is_glycan_residue_name(name) && !matches!(name, "HOH" | "WAT" | "Na+" | "Cl-" | "ACE" | "NME")
 }
 
@@ -818,7 +866,7 @@ fn is_sugar(name: &str) -> bool {
 
 /// Bondi radii of the elements a glycoprotein's heavy atoms have, by the
 /// first letter of the atom name.
-fn vdw_radius(atom_name: &str) -> Option<f64> {
+pub(crate) fn vdw_radius(atom_name: &str) -> Option<f64> {
     match atom_name
         .trim_start_matches(|c: char| c.is_ascii_digit())
         .chars()
@@ -832,7 +880,7 @@ fn vdw_radius(atom_name: &str) -> Option<f64> {
     }
 }
 
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn sub(a: Vec3, b: Vec3) -> Vec3 {
     Vec3 {
         x: a.x - b.x,
         y: a.y - b.y,
@@ -840,7 +888,7 @@ fn sub(a: Vec3, b: Vec3) -> Vec3 {
     }
 }
 
-fn dot(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
@@ -860,17 +908,17 @@ fn scale(a: Vec3, factor: f64) -> Vec3 {
     }
 }
 
-fn squared_distance(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn squared_distance(a: Vec3, b: Vec3) -> f64 {
     let delta = sub(a, b);
     dot(delta, delta)
 }
 
-fn distance(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
     squared_distance(a, b).sqrt()
 }
 
 /// Angle at `b`, in radians.
-fn angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+pub(crate) fn angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
     let (u, v) = (sub(a, b), sub(c, b));
     (dot(u, v) / (dot(u, u).sqrt() * dot(v, v).sqrt()))
         .clamp(-1.0, 1.0)
@@ -878,7 +926,7 @@ fn angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
 }
 
 /// Dihedral a–b–c–d in radians, in (−π, π]; trans is ±π.
-fn dihedral(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
+pub(crate) fn dihedral(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
     let b0 = sub(a, b);
     let axis = sub(c, b);
     let b2 = sub(d, c);
@@ -890,7 +938,7 @@ fn dihedral(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
 
 /// Cremer–Pople θ in degrees of a six-membered ring given in ring order
 /// (O5, C1, C2, C3, C4, C5): 0 is the ⁴C₁ chair of a D-pyranose.
-fn cremer_pople_theta(ring: &[Vec3]) -> f64 {
+pub(crate) fn cremer_pople_theta(ring: &[Vec3]) -> f64 {
     let n = ring.len() as f64;
     let centre = scale(
         ring.iter().fold(

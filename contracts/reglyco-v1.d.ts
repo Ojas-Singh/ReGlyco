@@ -79,7 +79,13 @@ export interface SearchDiagnostics {
   terminationReason?: string;
   sites?: Array<{ site?: unknown; conformerId?: string; conformerProbability?: number | null;
     attachmentLogDensity?: number | null; jointPriorScore?: number | null;
-    phiDegrees?: number; psiDegrees?: number; stericScore?: number; populationSource?: string }>;
+    phiDegrees?: number; psiDegrees?: number; stericScore?: number; populationSource?: string;
+    /**
+     * The verdict on the exported model for an N-glycan, by the rule Repack reports by: the glycan
+     * overlaps an amino acid by more than 0.6 Å of van der Waals radii. `vdwOverlap` is the deepest
+     * such overlap (Å), `severePartners` the residues, deepest first.
+     */
+    severeClash?: boolean; vdwOverlap?: number | null; severePartners?: string[] }>;
   populationSources?: string[];
 }
 export type SearchBudgetMode = 'auto' | 'manual';
@@ -164,6 +170,37 @@ export type RepackSite = { site: { anchor: RepackResidue; glycan: RepackResidue[
 );
 /** `analysis.repack` of a run with `options.repack`. */
 export interface RepackAnalysis { method: string; options: Record<string, unknown>; sites: RepackSite[] }
+/** One relaxed candidate pose of a placed first sugar. */
+export interface PlacedCandidate { index: number; stage1_score: number; energy: number | null; value: number; rmsd_to_chosen: number | null }
+/** Where Place put the first sugar of an N-glycan (angles in degrees, lengths in Å). */
+export interface Placement {
+  anchor: RepackResidue; chi1: number; chi2: number; phi: number;
+  /** CG, ND2, OD1. */
+  side: [number, number, number][];
+  /** The GlcNAc's heavy atoms: C1 C2 C3 C4 C5 C6 C7 C8 N2 O3 O4 O5 O6 O7. */
+  root: [number, number, number][];
+  neighbours: [RepackResidue, string, [number, number, number]][];
+  candidates: PlacedCandidate[]; chosen: number;
+  /** Relaxed candidates whose first sugar ends within 1 Å of the chosen one, itself included. */
+  agreement: number;
+  /** Deepest van der Waals overlap of the amide and the first sugar with the protein. */
+  overlap: number; amide_deviation: number; ring_theta: number;
+}
+/**
+ * `placed`: the glycan was built on the placement. `released`: the rest of the glycan could not
+ * follow the placed first sugar without a clash, so the site was built from its attachment angles
+ * (the asparagine keeps the placed side chain). `kept`: nothing could be placed.
+ */
+export type PlaceSite = { anchor: RepackResidue } & (
+  | { status: 'placed'; placement: Placement }
+  | { status: 'released'; placement: Placement; reason: string }
+  | { status: 'kept'; reason: string }
+);
+/**
+ * `analysis.place` of a Build with `options.repack` and the `packer.safetensors` asset: the
+ * asparagines whose first sugar was placed before the glycan was built on it.
+ */
+export interface PlaceAnalysis { method: string; options: Record<string, unknown>; sites: PlaceSite[] }
 export interface ReportAnalysis {
   torsionReferences?: TorsionReference[]; torsionObservations?: TorsionObservation[];
   attachmentReferences?: AttachmentReference[]; attachmentObservations?: AttachmentTorsionObservation[];
@@ -192,6 +229,12 @@ export interface ReGlycoOptions {
    * ones its input already has (a co-folded model, a deposit). The pose is kept; clashes of the
    * first sugar, the Asn–GlcNAc amide and the N–C1 bond are put right. `analysis.repack` lists
    * every site ({@link RepackAnalysis}); the coordinates before are the `pre-repack.pdb` artifact.
+   *
+   * A Build that is also given the asset `packer.safetensors` (the weights of the side-chain
+   * packer, in the release bundle under `packer/`) first places the first sugar of every N-glycan
+   * it is about to build: the asparagine's side chain and the sugar's pose are chosen from the
+   * protein around the site, and the search then only chooses the conformer of the rest of the
+   * glycan. `analysis.place` lists those sites ({@link PlaceAnalysis}).
    */
   repack?: boolean;
   ensembleFrames: number; ensembleTemperatureK: number;
