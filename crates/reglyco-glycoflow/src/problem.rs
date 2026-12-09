@@ -575,7 +575,17 @@ impl SiteProblem {
                 .find(|&i| glycan.res_paths[i] == "r" && glycan.atom_names[i] == name)
                 .ok_or_else(|| invalid(format!("root residue has no {name}")))
         };
-        let (c1, o5) = (find("C1")?, find("O5")?);
+        // the root's anomeric carbon is the one bonded to the aglycone oxygen (C1, or C2 of an
+        // ulosonic acid), and its ring oxygen the oxygen of the root bonded to it (O5; O6 of an
+        // ulosonic acid, O4 of a furanose)
+        let topo = &glycan.topology.topo_dist;
+        let bonded_root = |a: usize, element: &str| {
+            (0..n).find(|&i| {
+                glycan.res_paths[i] == "r" && glycan.elements[i] == element && topo[a * n + i] == 1
+            })
+        };
+        let c1 = bonded_root(o1, "C").map_or_else(|| find("C1"), Ok)?;
+        let o5 = bonded_root(c1, "O").map_or_else(|| find("O5"), Ok)?;
         for (q, d) in glycan.topology.quads.iter().zip(&glycan.topology.distal) {
             // The turn about O1-C1 itself (HO1-O1-C1-O5 in an all-atom build) moves C1 and O5
             // rigidly about the bond to O1, and the attachment re-derives the frame from exactly
