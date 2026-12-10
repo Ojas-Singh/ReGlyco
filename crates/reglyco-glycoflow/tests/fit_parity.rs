@@ -3,6 +3,7 @@
 //!
 //!   GLYCOFLOW_MODEL=<model dir> REGLYCO_FIT_FIXTURES=<dir with manifest.jsonl and expected.jsonl> \
 //!   [REGLYCO_FIT_SITES=a,b] [REGLYCO_FIT_DEVICE=cpu|cuda] [REGLYCO_FIT_TOL=1e-4] \
+//!   [REGLYCO_FIT_BATCH_MB=<PDBWIDE_BATCH_MB of the run that wrote expected.jsonl>] \
 //!   cargo test --release -p reglyco-glycoflow --test fit_parity -- --ignored --nocapture
 //!
 //! `manifest.jsonl` is the runner's manifest; `expected.jsonl` holds the rows (`results.jsonl`
@@ -150,7 +151,7 @@ fn fit_site_reproduces_the_runner_of_the_database() {
     assert!(checked > 0, "no site was checked");
     for (name, out) in &failures {
         eprintln!("{name}:");
-        for d in out.iter().take(10) {
+        for d in out.iter().take(60) {
             eprintln!("    {d}");
         }
     }

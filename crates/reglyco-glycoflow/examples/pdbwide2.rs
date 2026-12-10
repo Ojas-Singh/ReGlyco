@@ -44,7 +44,7 @@ use glycoflow_core::model::Precision;
 use glysys::{BuildOptions, read_pdb};
 use reglyco_density::DensityMap;
 use reglyco_glycoflow::fit::{
-    AsnRing, FinalModel, FitInput, FitOptions, Method, fit_site, parse_site,
+    AsnRing, FinalModel, FitInput, FitOptions, KeepDeposit, Method, fit_site, parse_site,
 };
 use reglyco_glycoflow::{ComputeDevice, FitPreset, GlycoflowModel, PriorCache};
 use serde_json::{Value, json};
@@ -137,7 +137,47 @@ fn options_from_env(seed: u64, members: usize) -> Result<FitOptions, Error> {
         o.asn.never_worse = (v >= 0.0).then_some(v);
     }
     o.asn.chemistry_holds = !number("PDBWIDE_ASN_CHEMISTRY_HOLDS").is_some_and(|v| v == 0.0);
+    // the rules of round 3 (off unless named)
+    o.round3.keep_unsupported = number("PDBWIDE_KEEP_UNSUPPORTED").is_some_and(|v| v != 0.0);
+    o.round3.coarse_map_resolution = number("PDBWIDE_COARSE_MAP");
     Ok(o)
+}
+
+/// A site list of round 3: the JSON file named by the environment variable `var`, an object keyed
+/// by site name (the sites to keep as deposited, with the reason; the added residues a site may
+/// not grow, as tree paths). A variable that is not set is an empty list.
+fn site_list(var: &str) -> BTreeMap<String, Value> {
+    std::env::var(var)
+        .ok()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// The options of one site: the run's, with the round-3 lists (`PDBWIDE_KEEP_DEPOSIT`: {site: reason
+/// or {"reason", "unconditional"}}, `PDBWIDE_GROW_VETO`: {site: [paths]}) read for the site.
+fn options_for(
+    options: &FitOptions,
+    name: &str,
+    keep: &BTreeMap<String, Value>,
+    veto: &BTreeMap<String, Value>,
+) -> FitOptions {
+    let mut o = options.clone();
+    if let Some(entry) = keep.get(name) {
+        let reason = entry.as_str().or_else(|| entry["reason"].as_str());
+        o.round3.keep_deposit = reason.map(|r| KeepDeposit {
+            reason: r.to_string(),
+            unconditional: entry["unconditional"] == true,
+        });
+    }
+    if let Some(paths) = veto.get(name).and_then(Value::as_array) {
+        o.round3.grow_veto = paths
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_string))
+            .collect();
+    }
+    o
 }
 
 /// The final model of a site from the files of its first pass (`<name>.final.json`, `<name>.json`,
@@ -308,6 +348,10 @@ fn main() -> Result<(), Error> {
         .append(true)
         .open(&results)?;
     let options = options_from_env(seed, members)?;
+    let (keep_lists, veto_lists) = (
+        site_list("PDBWIDE_KEEP_DEPOSIT"),
+        site_list("PDBWIDE_GROW_VETO"),
+    );
     let model = GlycoflowModel::load(Path::new(&a[1]), device, Precision::F32)?;
     // sites repeat a few glycans; the samples of the free glycan are drawn once for each
     let priors = PriorCache::default();
@@ -347,7 +391,7 @@ fn main() -> Result<(), Error> {
                     method,
                     site,
                     &dir,
-                    &options,
+                    &options_for(&options, name, &keep_lists, &veto_lists),
                     &priors,
                     rescore.as_ref(),
                 )
