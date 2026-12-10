@@ -135,9 +135,15 @@ site: a map-fitted glycan has no B-factors of its own, and the anchor's is the b
 * Unit and integration tests (CI): `python -m pytest python/reglyco-xray-refine/tests`. The servalcat test refines
   7PZ6 (1.45 A) and checks decision, local correlation, R-work/R-free (1e-4) and coordinates against what the database
   holds for it, with a trimmed monomer library.
-* Parity with the database (`tests/parity.py`, needs the archived chunks): 26 X-ray entries, 28 sites across
-  1.2-2.9 A; see the pull request for the table. `tests/parity_b.py` checks the anchor rule (400/400 sites equal) and the
-  B-only refinement (8 entries beyond 3 A; B-factors agree to 0.01 A^2).
+* Parity with the database (`tests/parity.py`, needs the archived chunks of the runs; `REGLYCO_PARITY_ARCHIVE=<dir> pytest -m parity`):
+  26 X-ray entries, 28 sites between 1.2 and 2.9 A, taken from the run `v2asn2` (the stage with the Asn-link esd and the
+  reverts). Starting from each site's archived first pass, the step reproduces the archive exactly: the same decision at
+  every site (22 fit kept, 2 refined deposit kept, 4 reverted for stretched covalent geometry), the same local
+  correlations, R-work and R-free of all four models (88 values, difference 0), the same coordinates and B-factors of the 24
+  refined sites (difference 0 at the three decimals of a PDB file). The run `v2asn` is not comparable (it ran before the
+  link esd of round 2). `tests/parity_b.py`: the anchor rule gives the database's value at 400 of 400 random sites; the
+  B-only refinement agrees with round 3's to 0.01 A^2 at 8 of 9 entries beyond 3 A (one of them, 7QTV, once the model the database
+  published is used in place of the first pass of the run `v2`); the ninth, 7OLY, was refitted in round 3 and its poses differ.
 
 ## Limits
 

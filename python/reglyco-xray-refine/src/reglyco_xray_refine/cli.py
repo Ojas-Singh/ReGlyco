@@ -152,8 +152,8 @@ def main(argv=None):
         rows = pipeline.read_manifest(manifest)
         rows = [{**x, "cif": str(a.deposit.resolve()), **sfdata.prepare(a.sf, a.deposit, (a.work or fit / "xray-work") / a.entry[0] / "sf", cfg.servalcat)}
                 if x["entry"] == a.entry[0] else x for x in rows]
-        manifest = fit / "xray-manifest.jsonl"
-        manifest.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        manifest = fit / f"xray-manifest.{a.entry[0]}.jsonl"  # one per entry: runs for other entries share the folder
+        manifest.write_text("".join(json.dumps(x) + "\n" for x in rows if x["entry"] == a.entry[0]))
     kw = dict(jobs=a.jobs, only=set(a.entry or ()), redo=a.redo, keep=a.keep, work=a.work) if a.cmd in ("run", "refine") else {}
     if a.cmd == "run":
         count, cite = pipeline.run(manifest, fit, cfg, a.describe_cmd, **kw)
