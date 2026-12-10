@@ -45,6 +45,7 @@ use crate::workflow::{SiteFit, WorkflowOptions, extend_one, extension_report, si
 mod asn;
 mod assess;
 mod final_model;
+mod finder;
 mod fitter;
 mod link;
 mod options;
@@ -52,6 +53,7 @@ mod verdicts;
 
 pub use asn::AsnRing;
 pub use final_model::FinalModel;
+pub use finder::{FoundSite, find_deposited_glycan, find_sites};
 pub use options::{
     AnomerOptions, AsnOptions, DataWeightOptions, FitOptions, FloorOptions, KeepDeposit,
     LinkOptions, Profile, Round3Options, Tuning,
@@ -146,6 +148,17 @@ pub struct FitInput<'a> {
     /// Called with the name of each step of the recipe as it starts (`deposit`, `link`, `asn`,
     /// `placement`, `growth`, `link at the asparagine`, `floor`, `done`).
     pub progress: Option<&'a dyn Fn(&str)>,
+    /// A glycan to fit instead of the deposited one (GLYCAM sequence): the deposited residues that
+    /// match the chosen tree (same position, same residue and anomer, from the root on) are the
+    /// start of the fit, the others are fitted from the prior. The core corrections of the deposit
+    /// do not apply to a chosen glycan, it is not grown, and it is not compared with the deposit's
+    /// chemistry (the deposit floor). Its residues that are not the deposit's have origin `chosen`.
+    pub sequence: Option<&'a str>,
+    /// Extend: grow the glycan (the deposited one, or `sequence`) to this target by the recipe's
+    /// growth rules and checks, the glycans of the expression system replaced by the target. The
+    /// model holds the residues the map supports; with `FitOptions::members` the rest of the
+    /// target is an ensemble (`SiteResult::extend`). The target must contain the glycan fitted.
+    pub extend_to: Option<&'a str>,
 }
 
 impl<'a> FitInput<'a> {
@@ -174,8 +187,17 @@ impl<'a> FitInput<'a> {
             final_model: None,
             observer: crate::observer::Observer::default(),
             progress: None,
+            sequence: None,
+            extend_to: None,
         }
     }
+}
+
+/// The extension of a site to a target glycan.
+pub struct ExtendResult {
+    /// the fit of the whole target (its problem and outcome give the ensemble's frame)
+    pub fit: SiteFit,
+    pub extension: crate::workflow::Extension,
 }
 
 /// What [`fit_site`] returns.
@@ -195,6 +217,9 @@ pub struct SiteResult {
     pub verdicts: Verdicts,
     /// The result is that of a [`FinalModel`] (the file of the records is `<name>.final.*`).
     pub rescored: bool,
+    /// With `FitInput::extend_to` and `FitOptions::members`: the fit of the whole target, started at
+    /// the model, and the extension (what the map supports of it, and the ensemble of the rest).
+    pub extend: Option<ExtendResult>,
     /// The fit the model is from (its problem, search outcome and naming), as `workflow::run`
     /// returns it: the selected basin `fit.outcome.basins[fit.outcome.best]` holds the model.
     pub fit: SiteFit,
@@ -346,7 +371,12 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
     let n_glycan = n_linked && host != OWN_GLYCAN;
     progress("deposit");
     // 1. the deposited tree with the core linkages and the anomers corrected
-    let mut corrected = if n_glycan {
+    let sequence_override = fin.sequence.map(str::to_string);
+    let mut corrected = if let Some(chosen) = &sequence_override {
+        // a glycan the caller chose: no correction of the deposit's core applies to it
+        sequence_paths(chosen)?;
+        CorrectedTree::unchanged(chosen)
+    } else if n_glycan {
         corrected_tree(&deposited_sequence, host)?
     } else {
         CorrectedTree::unchanged(&deposited_sequence)
@@ -355,22 +385,41 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
     // (PDBWIDE_FLOOR_TOLERANCE), and the residues whose anomer label the deposit's own geometry
     // contradicts, whose two anomers the fit tests against the map (PDBWIDE_ANOMER_TEST=0|1)
     let tolerance = opts.floor.tolerance;
-    let mismatched: BTreeSet<String> = if !n_linked && opts.anomer.test {
-        anomer_mismatches(
-            model,
-            structure,
-            &residue,
-            &site_residue,
-            &deposited,
-            &deposited_sequence,
-        )
+    let mismatched: BTreeSet<String> =
+        if !n_linked && opts.anomer.test && sequence_override.is_none() {
+            anomer_mismatches(
+                model,
+                structure,
+                &residue,
+                &site_residue,
+                &deposited,
+                &deposited_sequence,
+            )
+        } else {
+            BTreeSet::new()
+        };
+    // a chosen glycan: the deposited residues that are in its tree, from the root on
+    let matched: Option<BTreeSet<String>> = if sequence_override.is_some() {
+        let dep = sequence_paths(&deposited_sequence)?;
+        let chosen = sequence_paths(&corrected.sequence)?;
+        let mut paths: Vec<&String> = chosen.keys().collect();
+        paths.sort_by_key(|p| p.len());
+        let mut m = BTreeSet::new();
+        for p in paths {
+            let linked = p == "r" || parent(p).is_some_and(|q| m.contains(q));
+            if linked && dep.get(p) == chosen.get(p) {
+                m.insert(p.clone());
+            }
+        }
+        Some(m)
     } else {
-        BTreeSet::new()
+        None
     };
     // the deposited atoms by the paths of the corrected tree
     let deposited_atoms: BTreeMap<(String, String), V3> = deposited
         .atoms
         .iter()
+        .filter(|((path, _), _)| matched.as_ref().is_none_or(|m| m.contains(path)))
         .map(|((path, name), x)| {
             let path = corrected.moved.get(path).unwrap_or(path).clone();
             ((path, name.clone()), *x)
@@ -378,7 +427,12 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
         .collect();
     // how far a placed glycan is from the deposit, residue by residue of the corrected tree
     let moved_deposit = DepositedGlycan {
-        residues: deposited.residues.clone(),
+        residues: deposited
+            .residues
+            .iter()
+            .filter(|r| matched.as_ref().is_none_or(|m| m.contains(&r.path)))
+            .cloned()
+            .collect(),
         atoms: deposited_atoms.clone(),
         duplicates: deposited.duplicates.clone(),
     };
@@ -392,7 +446,19 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
     };
     // the other anchors are not grown: no expression system says what an O-glycan grows to
     let grow_covalent = opts.grow_covalent;
-    let growth: &[(&str, &str)] = if n_linked || grow_covalent {
+    // Extend: the target is the glycan to grow to, whatever the anchor; a chosen glycan is not grown
+    let extend_to = fin.extend_to;
+    let target_list: Vec<(&str, &str)> = extend_to.map(|t| ("target", t)).into_iter().collect();
+    if let Some(t) = extend_to
+        && !contains_tree(t, &corrected.sequence)?
+    {
+        return Err("the target of the extension does not contain the glycan fitted".into());
+    }
+    let growth: &[(&str, &str)] = if extend_to.is_some() {
+        &target_list
+    } else if sequence_override.is_some() {
+        &[]
+    } else if n_linked || grow_covalent {
         suggestions
     } else {
         &[]
@@ -1254,7 +1320,13 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
     let mut tree = deposit_paths.clone();
     let mut tried: BTreeSet<(String, String)> = BTreeSet::new();
     let mut added: Vec<String> = Vec::new();
-    let limit = fits + MAX_FITS - 1;
+    // an extension to a target may need more layers than the glycans of the expression system
+    let limit =
+        fits + if extend_to.is_some() {
+            3 * MAX_FITS
+        } else {
+            MAX_FITS
+        } - 1;
     while rescore.is_none() && !forced && fits < limit {
         let built = assessed.supported();
         let mut next = None;
@@ -1672,7 +1744,12 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
     // model that mends the deposit's errors and makes none is not given up for the deposit
     // (PDBWIDE_FLOOR_TOLERANCE=0: the strict floor of the first run of these sites)
     let mut floor_record = Value::Null;
-    if floor && added.is_empty() {
+    // a chosen glycan that is not the deposit's tree is not compared with the deposit
+    let same_tree = sequence_override.as_ref().is_none_or(|c| {
+        contains_tree(c, &deposited_sequence).unwrap_or(false)
+            && contains_tree(&deposited_sequence, c).unwrap_or(false)
+    });
+    if floor && added.is_empty() && same_tree {
         let now = compare(&fit, &assessed);
         let objective = |side: &Value| side["objective"].as_f64();
         let anchor = crate::anchor::anchor(&site_residue);
@@ -1871,7 +1948,7 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
             "deposit": position(from), "fit": position(to),
         }));
     }
-    if n_glycan {
+    if n_glycan && sequence_override.is_none() {
         for (path, fault) in core_faults(&corrected.sequence, host)? {
             let kind = match fault {
                 CoreFault::Linkage => "linkage",
@@ -1983,6 +2060,8 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
         .map(|path| {
             let origin = if !deposit_paths.contains(&path) {
                 "added"
+            } else if matched.as_ref().is_some_and(|m| !m.contains(&path)) {
+                "chosen"
             } else if changed.contains(path.as_str()) {
                 "corrected"
             } else {
@@ -2021,16 +2100,28 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
             .count()
     };
     let input = fitter.input(None);
+    let ensemble_options = EnsembleOptions {
+        members,
+        seed,
+        ..EnsembleOptions::default()
+    };
+    let mut target_fit: Option<SiteFit> = None;
     let extension = if members > 0 && rescore.is_none() {
-        Some(extend_one(
-            &input,
-            &fit,
-            &EnsembleOptions {
-                members,
-                seed,
-                ..EnsembleOptions::default()
-            },
-        )?)
+        let whole = extend_to.filter(|t| {
+            !(contains_tree(t, &sequence).unwrap_or(false)
+                && contains_tree(&sequence, t).unwrap_or(false))
+        });
+        match whole {
+            // beyond the model: the whole target fitted from the model, its ensemble beyond the density
+            Some(t) => {
+                let known = KnownAtoms::of_fit(&fit.problem, &best.x, None);
+                let (t_fit, _) = fitter.fit(t, Some(known))?;
+                let e = extend_one(&input, &t_fit, &ensemble_options)?;
+                target_fit = Some(t_fit);
+                Some(e)
+            }
+            None => Some(extend_one(&input, &fit, &ensemble_options)?),
+        }
     } else {
         None
     };
@@ -2131,6 +2222,23 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
         "fits": fits, "fit_seconds": fit_seconds,
     });
     summary["recipe_version"] = json!(RECIPE_VERSION);
+    if let Some(chosen) = &sequence_override {
+        summary["chosen"] = json!({
+            "sequence": chosen, "matched": matched,
+            "chosen_supported": count(&["chosen"], "supported"),
+            "chosen_weak": count(&["chosen"], "weak"),
+            "chosen_unsupported": count(&["chosen"], "unsupported"),
+        });
+    }
+    if let Some(target) = extend_to {
+        let model: BTreeSet<String> = residue_paths(&fit);
+        let beyond: Vec<String> = sequence_paths(target)?
+            .into_keys()
+            .filter(|p| !model.contains(p))
+            .collect();
+        summary["extend_to"] =
+            json!({"target": target, "reached": beyond.is_empty(), "beyond": beyond});
+    }
     summary["engine"] = json!(env!("CARGO_PKG_VERSION"));
     if !keep_deposit.is_null() {
         summary["keep_deposit"] = keep_deposit;
@@ -2242,6 +2350,9 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
         None
     };
     let verdicts = Verdicts::from_summary(&summary);
+    let extend_result = target_fit
+        .zip(extension)
+        .map(|(fit, extension)| ExtendResult { fit, extension });
     Ok(SiteResult {
         summary,
         report,
@@ -2249,6 +2360,7 @@ fn fit_site_inner(fin: &FitInput, opts: &FitOptions) -> Result<SiteResult, Error
         fitted_pdb,
         verdicts,
         rescored: rescore.is_some(),
+        extend: extend_result,
         fit,
     })
 }

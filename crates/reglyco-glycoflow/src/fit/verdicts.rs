@@ -11,7 +11,8 @@ pub struct ResidueVerdict {
     pub path: String,
     /// the residue's GLYCAM token with its anomer (`DGlcpNAcb`)
     pub residue: Option<String>,
-    /// `deposited`, `corrected` (anomer or linkage changed by the correction) or `added`
+    /// `deposited`, `corrected` (anomer or linkage changed by the correction), `added`, or `chosen`
+    /// (in the glycan the caller chose, not the deposit's)
     pub origin: String,
     /// `supported` (the support test and the density gate), `weak` (one of the two) or `unsupported`
     pub verdict: String,
@@ -119,6 +120,11 @@ pub struct Verdicts {
     pub resolution: Option<f64>,
     pub fits: Option<u64>,
     pub fit_seconds: Option<f64>,
+    /// a chosen glycan (`FitInput::sequence`): its sequence and the deposited paths that are its start
+    pub chosen: Option<Value>,
+    /// an extension (`FitInput::extend_to`): `{target, reached, beyond[]}`, `beyond` the target's
+    /// residue paths that the model does not hold
+    pub extend_to: Option<Value>,
 }
 
 fn flags(v: &Value) -> Vec<ErrorFlag> {
@@ -230,6 +236,8 @@ impl Verdicts {
             resolution: s["resolution"].as_f64(),
             fits: s["fits"].as_u64(),
             fit_seconds: s["fit_seconds"].as_f64(),
+            chosen: Some(s["chosen"].clone()).filter(|v| !v.is_null()),
+            extend_to: Some(s["extend_to"].clone()).filter(|v| !v.is_null()),
         }
     }
 }

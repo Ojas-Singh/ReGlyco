@@ -61,6 +61,17 @@ with the same records (no search) and keeps the first pass's decisions; the batc
 B-factors come from this step, not from the fit. Checked on real sidecars of the step (four sites of three entries, 1.9-2.5 A):
 the library scores them identically to the runner that built the database.
 
+### A chosen glycan, and extension
+
+`FitInput::sequence` fits another glycan than the deposited one at a site that has one: the deposited residues that match the chosen
+tree are the start, the rest is fitted from the prior and the residues are marked `chosen`; the deposit's corrections, growth and
+deposit floor do not apply to it. `FitInput::extend_to` grows the glycan to a target by the growth rules above (the target replaces
+the glycans of the expression system, at any anchor), so the model holds what the map supports and `SiteResult::extend` holds the
+whole target with an ensemble of the rest (`FitOptions::members`).
+
+`fit::find_sites` and `fit::find_deposited_glycan` read the deposited glycans of a model as the recipe does (a stretched link up to
+2.7 A, a second glycan at the link atom), for a site finder that must not miss them.
+
 ## Using it
 
 ```rust
