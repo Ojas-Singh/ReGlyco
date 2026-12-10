@@ -162,7 +162,7 @@ pub enum Escalation {
 ///   guided samples x 8 Heun steps, refinements of 150 steps at 0.03, polish 300, steric polish
 ///   150, Cartesian 300, prior from 512 samples x 16 Euler steps; every Adam loop runs to the
 ///   end). Every fit before this preset existed used it; choose it to reproduce them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FitPreset {
     Standard,

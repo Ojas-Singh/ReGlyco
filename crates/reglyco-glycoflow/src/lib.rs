@@ -25,6 +25,7 @@ pub mod deposition;
 pub mod ensemble;
 pub mod error;
 pub mod evaluation;
+pub mod fit;
 pub mod ideal;
 pub mod infer;
 pub mod known;
