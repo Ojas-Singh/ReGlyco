@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### X-ray step after ReGlyco Fit
+
+- `python/reglyco-xray-refine` (`reglyco-xray-refine`, [docs](docs/xray-refine.md)): the servalcat stage that refined the
+  X-ray entries of the PDB-wide database, extracted as a named, versioned, tested step: glycan-only refinement against the
+  deposited structure factors with ring and Asn-link restraints, the per-site choice between the fit and the refined deposit,
+  reverts of a spoiled link or covalent geometry, B-factors beyond 3 A (B-only refinement) and the anchor-residue B rule for
+  models without B-factors (cryo-EM too). Pins servalcat 0.4.142 and the CCP4 monomer library at 0af022bf.
+
 ### Repair of attached N-glycans
 
 - `reglyco repair --input model.pdb --output dir`, and `options.repack` in a

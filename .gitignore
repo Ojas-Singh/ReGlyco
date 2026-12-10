@@ -56,3 +56,8 @@ bower_components/
 # Maturin stuffs
 *.pyd
 *.so
+!python/reglyco-xray-refine/tests/data/
+!python/reglyco-xray-refine/tests/data/**
+__pycache__/
+*.egg-info/
+.pytest_cache/
