@@ -8,8 +8,9 @@ Version: **recipe `fit-r2`** (`fit::RECIPE_VERSION`, written to every record as 
 (`fit::version()`: `reglyco-glycoflow <x.y.z>, recipe fit-r2`). The recipe is what `FitOptions::default()` does. A change of
 what the default options do gets a new recipe string.
 
-Cite as: *Glycans were fitted with ReGlyco Fit (reglyco-glycoflow x.y.z, recipe fit-r2; X-ray entries were then refined
-with servalcat in the named X-ray step of the recipe).*
+Cite as: *Glycans were fitted with ReGlyco Fit (reglyco-glycoflow x.y.z, recipe fit-r2); X-ray entries were then refined
+with reglyco-xray-refine 1.0.0 (recipe xray-v2.2+asn-link+b; servalcat 0.4.142, CCP4 monomer library 0af022bf).* Cryo-EM
+entries have no second step.
 
 ## What it does
 
@@ -52,9 +53,13 @@ Every deposited residue stays in the model with its verdict: **supported** (it p
 ### The named second step (X-ray)
 
 Refining a glycan against the diffraction data (servalcat; R-free, local correlation, the link held at esd 0.5 deg) needs
-the reflections and a refinement program and does not run in a browser. It is a second, versioned step: its output goes back
-into the same function as a `FinalModel` (`FitInput::final_model`), which scores the refined coordinates with the same records
-(no search) and keeps the first pass's decisions. B-factors come from this step, not from the fit.
+the reflections and a refinement program and does not run in a browser. It is a second, versioned step, the package
+`reglyco-xray-refine` (`python/reglyco-xray-refine`, `docs/xray-refine.md`), which reads the files the runner writes and
+writes `<name>.final.json` for each site. That sidecar goes back into the same function as a `FinalModel`
+(`FinalModel::new(sidecar, report, first_result, first_pdb)`, `FitInput::final_model`), which scores the refined coordinates
+with the same records (no search) and keeps the first pass's decisions; the batch runner does it with `PDBWIDE_FINAL=1`.
+B-factors come from this step, not from the fit. Checked on real sidecars of the step (four sites of three entries, 1.9-2.5 A):
+the library scores them identically to the runner that built the database.
 
 ## Using it
 
