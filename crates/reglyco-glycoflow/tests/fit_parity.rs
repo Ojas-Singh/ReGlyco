@@ -9,6 +9,11 @@
 //! `manifest.jsonl` is the runner's manifest; `expected.jsonl` holds the rows (`results.jsonl`
 //! lines) that the runner of the database wrote for those sites on the same machine. Every
 //! decision and verdict must be equal and every number within the tolerance.
+//!
+//! Use the CPU (the default) with a tight tolerance: it is deterministic, and the test then reproduces
+//! the runner to the last digit. On a GPU the floats of a fit depend on the process (a test thread
+//! against the runner's main thread, another build) and the search is chaotic, so a fit can end in
+//! another basin; compare two runner builds on the GPU with `scripts/compare_runner_outputs.py`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

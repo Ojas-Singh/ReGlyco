@@ -24,8 +24,13 @@ def walk(a, b, path):
         for k in sorted(set(a) | set(b)):
             if k in IGNORE:
                 continue
-            if k not in a: diffs.append((path + "/" + k, "missing in base", b[k])); continue
-            if k not in b: diffs.append((path + "/" + k, a[k], "missing in new")); continue
+            # a key that is null on one side and absent on the other is the same record
+            if k not in a:
+                if b[k] is not None: diffs.append((path + "/" + k, "missing in base", b[k]))
+                continue
+            if k not in b:
+                if a[k] is not None: diffs.append((path + "/" + k, a[k], "missing in new"))
+                continue
             walk(a[k], b[k], path + "/" + k)
     elif isinstance(a, list) and isinstance(b, list):
         if len(a) != len(b):
