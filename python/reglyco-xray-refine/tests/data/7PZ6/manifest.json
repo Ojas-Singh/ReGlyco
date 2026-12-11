@@ -1,0 +1,21 @@
+{
+ "entry": "7PZ6",
+ "method": "X-ray",
+ "resolution": 1.45,
+ "status": "ok",
+ "sites": [
+  {
+   "name": "7PZ6_A138",
+   "site": "A:138",
+   "auth_site": "A:138",
+   "residue": "ASN",
+   "status": "ok",
+   "rename": {
+    "A": "A"
+   },
+   "glycan": [
+    "A:303"
+   ]
+  }
+ ]
+}

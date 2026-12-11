@@ -73,3 +73,17 @@ jobs:
             echo "public workflow unexpectedly includes a full-only dependency"
             exit 1
           fi
+
+  xray-refine:
+    # the X-ray step after ReGlyco Fit (python/reglyco-xray-refine): unit tests, merge rules, and servalcat on one small entry
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python/reglyco-xray-refine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[test]"
+      - run: python -m pytest -q

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reglyco-xray-refine"
+dynamic = ["version"]
+description = "The X-ray step after ReGlyco Fit: the fitted glycans refined against the deposited diffraction data with servalcat"
+readme = "README.md"
+license = { text = "AGPL-3.0-or-later" }
+requires-python = ">=3.10"
+dependencies = [
+  "servalcat==0.4.142",
+  "gemmi>=0.7.5,<0.8",
+  "numpy>=2",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+reglyco-xray-refine = "reglyco_xray_refine.cli:main"
+
+[tool.hatch.version]
+path = "src/reglyco_xray_refine/version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reglyco_xray_refine"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/reglyco_xray_refine/xray_links.cif" = "reglyco_xray_refine/xray_links.cif"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["servalcat: needs servalcat and the CCP4 monomer library (REGLYCO_MONLIB)", "parity: replays archived database sites (REGLYCO_PARITY_DIR)"]

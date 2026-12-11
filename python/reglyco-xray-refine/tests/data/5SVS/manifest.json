@@ -1,0 +1,47 @@
+{
+ "entry": "5SVS",
+ "method": "X-ray",
+ "resolution": 4.025,
+ "status": "ok",
+ "sites": [
+  {
+   "name": "5SVS_A170",
+   "site": "A:170",
+   "auth_site": "A:170",
+   "residue": "ASN",
+   "status": "ok",
+   "rename": {
+    "A": "A"
+   },
+   "glycan": [
+    "A:401"
+   ]
+  },
+  {
+   "name": "5SVS_A194",
+   "site": "A:194",
+   "auth_site": "A:194",
+   "residue": "ASN",
+   "status": "ok",
+   "rename": {
+    "A": "A"
+   },
+   "glycan": [
+    "A:402"
+   ]
+  },
+  {
+   "name": "5SVS_A290",
+   "site": "A:290",
+   "auth_site": "A:290",
+   "residue": "ASN",
+   "status": "ok",
+   "rename": {
+    "A": "A"
+   },
+   "glycan": [
+    "A:403"
+   ]
+  }
+ ]
+}

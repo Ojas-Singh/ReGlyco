@@ -1,0 +1,57 @@
+{
+ "status": "ok",
+ "r": {
+  "published": {
+   "r_work": 0.18068496874918732,
+   "r_free": 0.19686404742912478,
+   "n_work": 34868,
+   "n_free": 1815
+  },
+  "fit": {
+   "r_work": 0.1826525886696143,
+   "r_free": 0.1971767968566613,
+   "n_work": 34868,
+   "n_free": 1815
+  },
+  "deposit refined": {
+   "r_work": 0.18078109716086632,
+   "r_free": 0.19700914907018785,
+   "n_work": 34868,
+   "n_free": 1815
+  },
+  "fit refined": {
+   "r_work": 0.1807736711026165,
+   "r_free": 0.19688858622334304,
+   "n_work": 34868,
+   "n_free": 1815
+  },
+  "final": {
+   "r_work": 0.1807736711026165,
+   "r_free": 0.19688858622334304,
+   "n_work": 34868,
+   "n_free": 1815
+  }
+ },
+ "sites": {
+  "7PZ6_A138": {
+   "status": "refined",
+   "choice": "fit",
+   "density_prefers_deposit": false,
+   "d_cc": -0.0015948365931282016,
+   "cc": 0.8709510365862932,
+   "cc_deposit": 0.8725458731794214,
+   "chemistry_changed": false,
+   "residues": [
+    {
+     "path": "r",
+     "refined": true,
+     "moved": 0.877,
+     "b": 36.21,
+     "cc": 0.8709510365862932,
+     "cc_deposit": 0.8725458731794214,
+     "b_deposit": 35.74838556562151
+    }
+   ]
+  }
+ }
+}
