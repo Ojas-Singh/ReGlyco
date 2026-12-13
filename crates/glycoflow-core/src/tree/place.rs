@@ -11,7 +11,7 @@
 //! * teacher forcing: the values and the coordinates are given, so the mixture parameters of a Python forward pass can
 //!   be compared.
 
-use super::draw::{draw_circ, draw_real};
+use super::draw::{draw_circ, draw_real, nll_circ, nll_real};
 use super::geom::{geo_pair, rebuild, ring_frame, RingFrame};
 use super::net::TreeNet;
 use super::nn::{attend_one, silu, Ln};
@@ -107,6 +107,7 @@ pub(crate) fn place(
     mut driver: Driver<'_>,
     mut rec: Option<&mut Record>,
     mut final_x: Option<&mut Vec<P3>>,
+    mut slot_nll: Option<&mut Vec<f32>>,
 ) -> Vec<f32> {
     let t: &TreeTables = &g.tables;
     let cfg = &net.cfg;
@@ -383,6 +384,13 @@ pub(crate) fn place(
                     Driver::Given(v_in) => v_in[(bi * r + k) * nv + v],
                 };
                 new_vals[bi * nv + v] = chosen[bi];
+                if let Some(nl) = slot_nll.as_deref_mut() {
+                    nl[(bi * r + k) * nv + v] = if circ {
+                        nll_circ(lg, mm, consts.kappa_clamp, chosen[bi])
+                    } else {
+                        nll_real(lg, mm, consts.log_scale_clamp, chosen[bi])
+                    } as f32;
+                }
                 if let Some(rc) = rec.as_deref_mut() {
                     if circ {
                         rc.circ[((bi * r + k) * nv + v) * 4 * mm

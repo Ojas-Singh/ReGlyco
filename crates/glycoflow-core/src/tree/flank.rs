@@ -471,6 +471,62 @@ pub fn linkage_keys(g: &Glycan, table: &FlankTable) -> HashMap<(i64, i64), [Stri
     out
 }
 
+/// The training support of every linkage of a glycan (`basins.full_support`): for each sugar, the number of training glycans that
+/// hold its linkage type to its parent (`-1`: the linkage could not be matched to a type of the table; `-2`: the root has no
+/// linkage), the type's label (`DManpa1-6DManp`) and the flag. A count of 0 means the model has never seen the linkage type; its
+/// densities and populations there are over-confident or wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSupport {
+    pub count: i64,
+    pub label: String,
+    pub flag: Support,
+}
+
+pub fn link_support(g: &Glycan, t: &TreeTables, table: &FlankTable) -> Vec<LinkSupport> {
+    let keys = linkage_keys(g, table);
+    // the first atom of every residue gives its sugar
+    let mut res_to_sugar: HashMap<i64, usize> = HashMap::new();
+    for (a, &s) in t.sug.iter().enumerate() {
+        res_to_sugar.entry(g.res_ids[a]).or_insert(s);
+    }
+    let mut by_sugar: HashMap<usize, (i64, String)> = HashMap::new();
+    for (&(_parent, child), k) in &keys {
+        let Some(&s) = res_to_sugar.get(&child) else { continue };
+        let a = &k[3]; // level a: (donor+anomer,anomeric C,position,acceptor)
+        let inner = a.trim_start_matches('(').trim_end_matches(')');
+        let parts: Vec<&str> = inner.split(',').collect();
+        let label = if parts.len() == 4 {
+            format!("{}{}-{}{}", parts[0], parts[1], parts[2], parts[3])
+        } else {
+            a.clone()
+        };
+        by_sugar.insert(s, (table.support_of(a) as i64, label));
+    }
+    (0..t.n_sugars)
+        .map(|s| {
+            if t.parent[s] == s {
+                return LinkSupport {
+                    count: -2,
+                    label: String::new(),
+                    flag: Support::Unknown,
+                };
+            }
+            match by_sugar.remove(&s) {
+                Some((c, label)) => LinkSupport {
+                    count: c,
+                    flag: table.support_flag(c as u32),
+                    label,
+                },
+                None => LinkSupport {
+                    count: -1,
+                    label: "?".to_string(),
+                    flag: Support::Unknown,
+                },
+            }
+        })
+        .collect()
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // vectors (float64, as the Python does the operations)
 // ------------------------------------------------------------------------------------------------------------------

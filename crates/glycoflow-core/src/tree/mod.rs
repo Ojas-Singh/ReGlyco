@@ -37,7 +37,9 @@ use crate::error::{Error, Result};
 use crate::geometry::P3;
 use crate::topology::Glycan;
 
-pub use flank::{FlankInfo, FlankPlan, FlankTable, LinkReport, FLANK_TABLE_FILE};
+pub use flank::{
+    link_support, FlankInfo, FlankPlan, FlankTable, LinkReport, LinkSupport, Support, FLANK_TABLE_FILE,
+};
 pub use meta::{ShapeRelax, TreeConfig, TreeConstants, TreeMeta};
 pub use net::Encoded;
 pub use place::Record;
@@ -108,6 +110,12 @@ pub struct TreeEnsemble {
     pub coords: Vec<P3>,
     /// slot values of the unrelaxed conformers, `count * R * V` (see [`TreeTables`])
     pub values: Vec<f32>,
+    /// negative log density of every slot value under the mixture the sampler drew it from, `count * R * V` (0 at a padded
+    /// slot): `-log_q[i]` is the sum over conformer `i`'s slots. The density is that of the draw before the relaxation, over the
+    /// slot values (flat measure in radians and standard units), not of the relaxed Cartesian conformer
+    pub slot_nll: Vec<f32>,
+    /// log q of every conformer: the log density of its draw under the sampler (nats; `glycoflow.tree.logprob.draw_log_prob`)
+    pub log_q: Vec<f64>,
     pub n_sugars: usize,
     pub n_slots: usize,
 }
@@ -236,6 +244,13 @@ impl TreeModel {
             m.flank = Some(FlankTable::from_json_str(text)?);
         }
         Ok(m)
+    }
+
+    /// The training support of every linkage of a prepared glycan (`None` without a flanking-angle table, which holds the counts).
+    pub fn support(&self, g: &TreeGlycan) -> Option<Vec<LinkSupport>> {
+        self.flank
+            .as_ref()
+            .map(|t| link_support(&g.glycan, &g.tables, t))
     }
 
     /// Use `table` (or none) for the templates of the glycans prepared from now on.
@@ -403,9 +418,13 @@ impl TreeModel {
         };
         let mut coords = Vec::with_capacity(count * atoms.len());
         let mut values = Vec::with_capacity(count * g.tables.n_sugars * g.tables.n_slots);
+        let mut slot_nll = Vec::with_capacity(count * g.tables.n_sugars * g.tables.n_slots);
+        let mut log_q = Vec::with_capacity(count);
         for row in parts.into_iter().flatten() {
             coords.extend(row.coords);
             values.extend(row.values);
+            log_q.push(-row.slot_nll.iter().map(|&v| v as f64).sum::<f64>());
+            slot_nll.extend(row.slot_nll);
         }
         Ok(TreeEnsemble {
             start: opts.start,
@@ -413,6 +432,8 @@ impl TreeModel {
             atoms,
             coords,
             values,
+            slot_nll,
+            log_q,
             n_sugars: g.tables.n_sugars,
             n_slots: g.tables.n_slots,
         })
@@ -449,6 +470,7 @@ impl TreeModel {
             .map(|i| draw::conformer_stream(seed, (first + i) as u64))
             .collect();
         let mut xs = Vec::new();
+        let mut nll = vec![0f32; m * r * nv];
         let vals = place(
             &self.net,
             g,
@@ -458,6 +480,7 @@ impl TreeModel {
             Driver::Sample(&mut rngs),
             None,
             Some(&mut xs),
+            Some(&mut nll),
         );
         let steps = self.relax_steps_as(opts.polish_steps, self.relax_mode);
         (0..m)
@@ -480,6 +503,7 @@ impl TreeModel {
                 Row {
                     coords,
                     values: vals[i * r * nv..(i + 1) * r * nv].to_vec(),
+                    slot_nll: nll[i * r * nv..(i + 1) * r * nv].to_vec(),
                 }
             })
             .collect()
@@ -502,6 +526,7 @@ impl TreeModel {
             Driver::Given(vals),
             Some(&mut rec),
             None,
+            None,
         );
         rec
     }
@@ -522,8 +547,31 @@ impl TreeModel {
             Driver::Given(vals),
             Some(&mut rec),
             Some(&mut x),
+            None,
         );
         (rec, x)
+    }
+
+    /// The negative log density of every slot value of `vals` [B*R*V] under the model, the sugars placed in `order` and the
+    /// geometry rebuilt from the values placed so far (the density of a draw of the sampler: `glycoflow.tree.logprob.draw_log_prob`;
+    /// the order of the sampler is `g.tables.order`). Returns the per-slot values [B*R*V] (0 at a padded slot); `-sum` over a
+    /// conformer's slots is its log q.
+    pub fn slot_nll(&self, g: &TreeGlycan, order: &[usize], vals: &[f32]) -> Vec<f32> {
+        let t = &g.tables;
+        let b = vals.len() / (t.n_sugars * t.n_slots);
+        let mut nll = vec![0f32; vals.len()];
+        place(
+            &self.net,
+            g,
+            order,
+            b,
+            Geometry::Rebuilt,
+            Driver::Given(vals),
+            None,
+            None,
+            Some(&mut nll),
+        );
+        nll
     }
 
     fn new_record(&self, g: &TreeGlycan, b: usize) -> Record {
@@ -569,4 +617,5 @@ impl TreeModel {
 struct Row {
     coords: Vec<P3>,
     values: Vec<f32>,
+    slot_nll: Vec<f32>,
 }

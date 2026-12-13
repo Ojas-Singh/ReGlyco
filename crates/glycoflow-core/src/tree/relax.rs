@@ -327,6 +327,67 @@ pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -
     e
 }
 
+/// Gradient of the shape-preserving objective at `y` (rest lengths and ring-centroid distances of the input `x0`), every term over
+/// every pair (no neighbour list): what the optimiser's analytic gradient is checked against.
+pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> Vec<P3> {
+    let sp = p.shape.as_ref().expect("pairs without the shape terms");
+    let d_ref = rest_lengths(p, x0);
+    let mut g = vec![[0f32; 3]; y.len()];
+    let mut pair = |i: usize, j: usize, c: f32| {
+        // c = dE/dd / d: the gradient of a pair term on atom i is c * (y_i - y_j), on atom j the opposite
+        for k in 0..3 {
+            let v = c * (y[i][k] - y[j][k]);
+            g[i][k] += v;
+            g[j][k] -= v;
+        }
+    };
+    for (&(i, j, w), &d0) in p.local.iter().zip(&d_ref) {
+        let d = dist(y[i as usize], y[j as usize]);
+        if d > 0.0 {
+            pair(i as usize, j as usize, 2.0 * w * (d - d0) / d);
+        }
+    }
+    for &(i, j, floor) in &sp.repel {
+        let d = dist(y[i as usize], y[j as usize]);
+        if d < floor && d > 0.0 {
+            pair(i as usize, j as usize, -2.0 * r.w_rep * (floor - d) / d);
+        }
+    }
+    for &(i, j) in &sp.well {
+        let d = dist(y[i as usize], y[j as usize]);
+        if d > 0.0 {
+            let u = (d - r.well_centre) / r.well_width;
+            pair(i as usize, j as usize, r.well * (-0.5 * u * u).exp() * u / r.well_width / d);
+        }
+    }
+    if r.w_cent > 0.0 && sp.rings.len() >= 2 {
+        let c0: Vec<[f32; 3]> = sp.rings.iter().map(|g| centroid(x0, g)).collect();
+        let c: Vec<[f32; 3]> = sp.rings.iter().map(|g| centroid(y, g)).collect();
+        for i in 0..c0.len() {
+            for j in i + 1..c0.len() {
+                let d0 = dist(c0[i], c0[j]);
+                if d0 >= r.cent_max {
+                    continue;
+                }
+                let diff = [c[i][0] - c[j][0], c[i][1] - c[j][1], c[i][2] - c[j][2]];
+                let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+                if d > 0.0 {
+                    let f = 2.0 * r.w_cent * (d - d0) / d;
+                    for (ring, sign) in [(&sp.rings[i], 1.0f32), (&sp.rings[j], -1.0)] {
+                        let share = sign * f / ring.len() as f32;
+                        for &a in ring.iter() {
+                            for k in 0..3 {
+                                g[a as usize][k] += share * diff[k];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    g
+}
+
 /// Distance beyond which a well pair contributes nothing that survives Adam's epsilon (the well is a Gaussian of width 0.25 A
 /// about 2.85 A: its value at 6 A is `exp(-79)`).
 const WELL_CUTOFF: f32 = 6.0;
