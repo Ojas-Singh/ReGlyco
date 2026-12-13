@@ -280,21 +280,30 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
     relax_with(p, x, steps, s.lr, s.w_rep, &p.repel, None)
 }
 
+/// The shape pairs of `p` if they were built for the settings `r` (the three entry points of the shape-preserving relaxation share it).
+fn shape_pairs<'a>(p: &'a RelaxPairs, r: &ShapeRelax) -> Result<&'a ShapePairs> {
+    let sp = p.shape.as_ref().ok_or_else(|| {
+        Error::Invalid("the pairs were not built with RelaxPairs::with_shape".into())
+    })?;
+    if sp.key != r.pair_key() {
+        return Err(Error::Invalid(
+            "the pairs were built for other contact settings (floors, min_sep, well)".into(),
+        ));
+    }
+    if r.well > 0.0 && !(r.well_width >= 1e-3 && r.well_width.is_finite() && r.well_centre.is_finite()) {
+        return Err(Error::Invalid("the well needs a finite centre and a width of at least 1e-3".into()));
+    }
+    Ok(sp)
+}
+
 /// The shape-preserving relaxation of v13 (`glycoflow.tree.relax.relax` with `SHAPE_PRESERVING`): the objective of [`relax`] with
 /// the typed contact floors in place of the van der Waals floors, an elastic restraint on every ring-centroid distance below
 /// `cent_max` towards its value in the input, and the donor-acceptor well, for exactly `steps` steps (`r.steps` is the setting's
 /// number). The pairs must come from [`RelaxPairs::with_shape`] with the same settings; otherwise this fails.
 pub fn relax_shape(p: &RelaxPairs, x: &mut [P3], steps: usize, r: &ShapeRelax) -> Result<usize> {
-    let sp = p.shape.as_ref().ok_or_else(|| {
-        Error::Invalid("relax_shape: the pairs were not built with RelaxPairs::with_shape".into())
-    })?;
-    if sp.key != r.pair_key() {
-        return Err(Error::Invalid(
-            "relax_shape: the pairs were built for other contact settings (floors, min_sep, well)".into(),
-        ));
-    }
-    if r.well > 0.0 && !(r.well_width.is_finite() && r.well_width > 0.0 && r.well_centre.is_finite()) {
-        return Err(Error::Invalid("relax_shape: the well needs a finite centre and a positive width".into()));
+    let sp = shape_pairs(p, r)?;
+    if x.len() != p.n_heavy {
+        return Err(Error::Invalid(format!("relax_shape: {} heavy atoms given, {} expected", x.len(), p.n_heavy)));
     }
     Ok(relax_with(
         p,
@@ -308,8 +317,8 @@ pub fn relax_shape(p: &RelaxPairs, x: &mut [P3], steps: usize, r: &ShapeRelax) -
 }
 
 /// Objective of the shape-preserving relaxation at `y` against the input `x0` (rest lengths and ring-centroid distances).
-pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> f32 {
-    let sp = p.shape.as_ref().expect("pairs without the shape terms");
+pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> Result<f32> {
+    let sp = shape_pairs(p, r)?;
     let d_ref = rest_lengths(p, x0);
     let mut e = 0f32;
     for (&(i, j, w), &d0) in p.local.iter().zip(&d_ref) {
@@ -352,13 +361,13 @@ pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -
             e -= r.well * (-0.5 * u * u).exp();
         }
     }
-    e
+    Ok(e)
 }
 
 /// Gradient of the shape-preserving objective at `y` (rest lengths and ring-centroid distances of the input `x0`), every term over
 /// every pair (no neighbour list): what the optimiser's analytic gradient is checked against.
-pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> Vec<P3> {
-    let sp = p.shape.as_ref().expect("pairs without the shape terms");
+pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> Result<Vec<P3>> {
+    let sp = shape_pairs(p, r)?;
     let d_ref = rest_lengths(p, x0);
     let mut g = vec![[0f32; 3]; y.len()];
     let mut pair = |i: usize, j: usize, c: f32| {
@@ -413,7 +422,7 @@ pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax)
             }
         }
     }
-    g
+    Ok(g)
 }
 
 /// The well is a Gaussian: beyond its centre plus this many widths it is `exp(-72)` (about 5e-32, below anything Adam's epsilon of 1e-8

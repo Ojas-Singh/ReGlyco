@@ -240,7 +240,7 @@ fn bench(
         let mut z = y.clone();
         let t = Instant::now();
         for c in z.iter_mut() {
-            model.relax_as(&g, c, model.relax_steps(mode), mode)?;
+            model.relax_as(&g, c, model.relax_steps(mode)?, mode)?;
         }
         rel.push(format!(
             "{name} {:.2} ms",

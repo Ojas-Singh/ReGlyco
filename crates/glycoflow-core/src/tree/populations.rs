@@ -571,8 +571,14 @@ impl ShapeBasins {
         (Self { centres: cen }, lab)
     }
 
-    pub fn assign(&self, features: &[Vec<f64>]) -> Vec<usize> {
-        features.iter().map(|p| argmin_centre(p, &self.centres)).collect()
+    pub fn assign(&self, features: &[Vec<f64>]) -> Result<Vec<usize>> {
+        if !features.is_empty() && !self.is_valid_for(features[0].len()) {
+            return Err(Error::Invalid("shape basins: no centres, or centres of another width than the features".into()));
+        }
+        if features.iter().any(|p| p.len() != self.centres.first().map_or(0, Vec::len) || p.iter().any(|v| !v.is_finite())) {
+            return Err(Error::Invalid("shape basins: a feature row is not finite or has the wrong width".into()));
+        }
+        Ok(features.iter().map(|p| argmin_centre(p, &self.centres)).collect())
     }
 
     /// Whether the basins can label `dim`-dimensional features: at least one centre, each of that width and finite.
@@ -674,7 +680,7 @@ fn mean_sd(x: &[f64]) -> (f64, f64) {
 }
 
 /// Most states one linkage may have (the product of the cells of its torsions); a partition with more is refused.
-pub const MAX_STATES: usize = 1 << 20;
+pub const MAX_STATES: usize = 1 << 12;
 
 impl TreeModel {
     /// Rao-Blackwellised indicator of every state of every linkage of the draws `vals` `[n, R, V]` (of the sampler of `g`, the sugars
@@ -690,16 +696,48 @@ impl TreeModel {
         part: &LinkagePartition,
         m: usize,
         seed: u64,
-    ) -> Vec<Vec<Vec<f64>>> {
-        let t = &g.tables;
-        let n = vals.len() / (t.n_sugars * t.n_slots).max(1);
+    ) -> Result<Vec<Vec<Vec<f64>>>> {
+        let n = self.populations_preflight(g, vals, part)?;
         let mut out: Vec<Vec<Vec<f64>>> = part.n_states().iter().map(|&k| vec![vec![0f64; k]; n]).collect();
-        self.state_mass_batches(g, vals, part, m, seed, 64, |l, i0, rows| {
+        let invalid = self.state_mass_batches(g, vals, part, m, seed, 64, |l, i0, rows| {
             for (i, row) in rows.iter().enumerate() {
                 out[l][i0 + i].copy_from_slice(row);
             }
         });
-        out
+        if invalid > 0 {
+            return Err(Error::Invalid(format!(
+                "state_masses: {invalid} re-drawn linkage heads had non-finite or empty cell masses (the model's output is not a distribution)"
+            )));
+        }
+        Ok(out)
+    }
+
+    /// The checks the population estimators share: whole draws of this glycan, finite, and a partition that fits the glycan with a
+    /// bounded number of states per linkage. Returns the number of draws.
+    fn populations_preflight(&self, g: &TreeGlycan, vals: &[f32], part: &LinkagePartition) -> Result<usize> {
+        let t = &g.tables;
+        let row = t.n_sugars * t.n_slots;
+        if row == 0 || vals.is_empty() || vals.len() % row != 0 {
+            return Err(Error::Invalid(format!(
+                "populations: {} values are not whole draws of {} sugars x {} slots",
+                vals.len(),
+                t.n_sugars,
+                t.n_slots
+            )));
+        }
+        if vals.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("populations: non-finite slot values".into()));
+        }
+        part.validate(g)?;
+        for (l, cs) in part.centres.iter().enumerate() {
+            let mut k = 1usize;
+            for c in cs {
+                k = k.checked_mul(c.len()).filter(|&k| k <= MAX_STATES).ok_or_else(|| {
+                    Error::Invalid(format!("populations: linkage {l} has more than {MAX_STATES} states"))
+                })?;
+            }
+        }
+        Ok(vals.len() / row)
     }
 
     /// The Rao-Blackwellised state indicators of [`TreeModel::state_masses`], handed batch by batch to `sink(linkage, first draw,
@@ -785,7 +823,8 @@ impl TreeModel {
                         continue;
                     }
                     for (k, &ms) in masses.iter().enumerate() {
-                        out[i][(code_prev * ks[last] + k) * tail] += ms / tot / rep as f64;
+                        let cell = &mut out[i][(code_prev * ks[last] + k) * tail];
+                        *cell = (*cell + ms / tot / rep as f64).min(1.0);
                     }
                 }
                 sink(l, i0, &out);
@@ -868,39 +907,43 @@ impl TreeModel {
         if n == 0 || ens.values.len() != n * r * nv {
             return Err(Error::Invalid("populations: the draws do not belong to this glycan".into()));
         }
-        if !ens.values.iter().all(|v| v.is_finite()) {
-            return Err(Error::Invalid("populations: non-finite slot values".into()));
-        }
         let vals = &ens.values;
         let fitted;
         let part = match partition {
-            Some(p) => {
-                p.validate(g)?;
-                p
-            }
+            Some(p) => p,
             None => {
+                if vals.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Invalid("populations: non-finite slot values".into()));
+                }
                 fitted = LinkagePartition::from_values(g, vals);
                 &fitted
             }
         };
-        if part.n_states().iter().any(|&k| k == 0 || k > MAX_STATES) {
-            return Err(Error::Invalid(format!("populations: a linkage has more than {MAX_STATES} states")));
-        }
+        self.populations_preflight(g, vals, part)?;
         let states = part.states(g, vals);
         // Rao-Blackwellised estimates: per state the sum and the sum of squares of the draws' masses (a batch of draws at a time: no
         // dense tensor of draws x states)
-        let mut invalid_heads = 0usize;
+        // Welford's running mean and sum of squared deviations per state (a draw at a time)
         let rb: Option<Vec<(Vec<f64>, Vec<f64>)>> = if opts.m >= 0 {
             let mut acc: Vec<(Vec<f64>, Vec<f64>)> =
                 part.n_states().iter().map(|&k| (vec![0f64; k], vec![0f64; k])).collect();
-            invalid_heads = self.state_mass_batches(g, vals, part, opts.m as usize, opts.seed, opts.batch, |l, _i0, rows| {
+            let mut seen = vec![0usize; part.sugars.len()];
+            let invalid = self.state_mass_batches(g, vals, part, opts.m as usize, opts.seed, opts.batch, |l, _i0, rows| {
                 for row in rows {
+                    seen[l] += 1;
+                    let cnt = seen[l] as f64;
                     for (j, &v) in row.iter().enumerate() {
-                        acc[l].0[j] += v;
-                        acc[l].1[j] += v * v;
+                        let delta = v - acc[l].0[j];
+                        acc[l].0[j] += delta / cnt;
+                        acc[l].1[j] += delta * (v - acc[l].0[j]);
                     }
                 }
             });
+            if invalid > 0 {
+                return Err(Error::Invalid(format!(
+                    "populations: {invalid} re-drawn linkage heads had non-finite or empty cell masses (the model's output is not a distribution)"
+                )));
+            }
             Some(acc)
         } else {
             None
@@ -922,17 +965,10 @@ impl TreeModel {
             match &rb {
                 Some(acc) => {
                     let nf = n as f64;
-                    p = acc[l].0.iter().map(|&sum| sum / nf).collect::<Vec<_>>();
-                    // sample sd from the sums (population variance times n / (n - 1)); a rounding negative is zero
+                    p = acc[l].0.clone();
+                    // sample sd from the running sum of squared deviations
                     se = (0..k)
-                        .map(|j| {
-                            if n > 1 {
-                                let var = ((acc[l].1[j] - nf * p[j] * p[j]) / (nf - 1.0)).max(0.0);
-                                (var / nf).sqrt()
-                            } else {
-                                f64::NAN
-                            }
-                        })
+                        .map(|j| if n > 1 { ((acc[l].1[j] / (nf - 1.0)).max(0.0) / nf).sqrt() } else { f64::NAN })
                         .collect::<Vec<_>>();
                     // normal interval, never below 3/n above; with no spread among the draws (a state no draw reached, or a constant
                     // mass) the interval of the counts, widened to hold the estimate
@@ -995,11 +1031,6 @@ impl TreeModel {
                 ));
             }
         }
-        if invalid_heads > 0 {
-            flags.push(format!(
-                "{invalid_heads} re-drawn linkage heads had non-finite or empty cell masses and count as zero: the state probabilities may not add up to one"
-            ));
-        }
         // shape basins of the unrelaxed draws
         let feats: Vec<Vec<f64>> = (0..n)
             .map(|i| {
@@ -1012,7 +1043,7 @@ impl TreeModel {
                 if !sb.is_valid_for(feats[0].len()) {
                     return Err(Error::Invalid("shape_basins: the centres do not match the ring-centroid distances of this glycan".into()));
                 }
-                (sb.clone(), sb.assign(&feats))
+                (sb.clone(), sb.assign(&feats)?)
             }
             None => ShapeBasins::fit(&feats, opts.k_shape.min(r.max(1)), opts.seed),
         };
@@ -1063,7 +1094,7 @@ impl TreeModel {
                     d
                 })
                 .collect();
-            let lr = sb.assign(&relaxed);
+            let lr = sb.assign(&relaxed)?;
             changed = lr.iter().zip(&lab).filter(|(a, b)| a != b).count() as f64 / n as f64;
             labels_relaxed = Some(lr);
         }
@@ -1120,6 +1151,7 @@ mod tests {
         let arcs = cell_arcs(&[-2.0, 1.0, 2.5]);
         let wrap_mid = (2.5 + (-2.0 + TWO_PI)) / 2.0;
         let want = [(wrap_mid - TWO_PI, -0.5), (-0.5, 1.75), (1.75, wrap_mid)];
+        assert_eq!(arcs.len(), want.len());
         for (a, w) in arcs.iter().zip(&want) {
             assert!((a.0 - w.0).abs() < 1e-12 && (a.1 - w.1).abs() < 1e-12, "{a:?} vs {w:?}");
         }
@@ -1206,6 +1238,6 @@ mod tests {
             counts[l] += 1;
         }
         assert_eq!(counts, [50, 50, 50]);
-        assert_eq!(sb.assign(&x), lab);
+        assert_eq!(sb.assign(&x).unwrap(), lab);
     }
 }

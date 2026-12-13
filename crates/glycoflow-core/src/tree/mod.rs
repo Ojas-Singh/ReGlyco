@@ -391,6 +391,7 @@ impl TreeModel {
         seed: u64,
         opts: &TreeOptions,
     ) -> Result<TreeEnsemble> {
+        self.check_pairs(g)?;
         let count = if opts.count == 0 {
             n.saturating_sub(opts.start)
         } else {
@@ -591,6 +592,12 @@ impl TreeModel {
                 "slot_nll: the placement order must place every sugar after its parent".into(),
             ));
         }
+        if vals.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("slot_nll: non-finite slot values".into()));
+        }
+        if vals.is_empty() {
+            return Ok(Vec::new());
+        }
         let b = vals.len() / row;
         let mut nll = vec![0f64; vals.len()];
         place(
@@ -647,6 +654,16 @@ impl TreeModel {
                 "this model has no shape-preserving relaxation (glycoflow.json has no \"relax\" block)".into(),
             ));
         }
+        if x.len() != g.tables.n_atoms {
+            return Err(Error::Invalid(format!("relax: {} atoms given, {} expected", x.len(), g.tables.n_atoms)));
+        }
+        if mode == RelaxMode::Shape || mode == RelaxMode::Auto {
+            if let Some(r) = self.shape_of(mode) {
+                if g.pairs.shape.as_ref().map(|sp| sp.key) != Some(r.pair_key()) {
+                    return Err(Error::Invalid("this glycan was prepared for other relaxation settings".into()));
+                }
+            }
+        }
         let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
         self.relax_conformer(g, &mut h, steps, mode)?;
         for (k, &a) in g.heavy.iter().enumerate() {
@@ -656,8 +673,27 @@ impl TreeModel {
     }
 
     /// Steps of the relaxation `mode` selects when none are asked for: the model's setting (300 legacy, 600 shape-preserving).
-    pub fn relax_steps(&self, mode: RelaxMode) -> usize {
-        self.relax_steps_as(0, mode)
+    pub fn relax_steps(&self, mode: RelaxMode) -> Result<usize> {
+        if mode == RelaxMode::Shape && self.meta.relax.is_none() {
+            return Err(Error::Invalid("this model has no shape-preserving relaxation".into()));
+        }
+        Ok(self.relax_steps_as(0, mode))
+    }
+
+    /// Fails unless the pair lists of `g` fit the relaxation the model will run (a glycan prepared by another model instance with other
+    /// contact settings would not).
+    fn check_pairs(&self, g: &TreeGlycan) -> Result<()> {
+        if let Some(r) = self.shape_relaxation() {
+            match &g.pairs.shape {
+                Some(sp) if sp.key == r.pair_key() => {}
+                _ => {
+                    return Err(Error::Invalid(
+                        "this glycan was prepared for other relaxation settings: prepare it again with this model".into(),
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 }
 

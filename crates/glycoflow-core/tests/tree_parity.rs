@@ -1177,7 +1177,7 @@ fn shape_relaxation_matches_python() {
         for k in 0..sc {
             let x0 = &xin[k * nh..(k + 1) * nh];
             e_rel_in = e_rel_in.max(
-                (relax_shape_energy(&g.pairs, x0, x0, r) - e_in_py[k]).abs() / e_in_py[k].abs().max(1e-3),
+                (relax_shape_energy(&g.pairs, x0, x0, r).unwrap() - e_in_py[k]).abs() / e_in_py[k].abs().max(1e-3),
             );
             let mut y5 = x0.to_vec();
             relax_shape(&g.pairs, &mut y5, 5, r).unwrap();
@@ -1192,7 +1192,7 @@ fn shape_relaxation_matches_python() {
             n_atoms += 1;
             if dk <= 1e-4 {
                 e_rel5 = e_rel5.max(
-                    (relax_shape_energy(&g.pairs, x0, &y5, r) - e_out5_py[k]).abs() / e_out5_py[k].abs().max(1e-3),
+                    (relax_shape_energy(&g.pairs, x0, &y5, r).unwrap() - e_out5_py[k]).abs() / e_out5_py[k].abs().max(1e-3),
                 );
             }
             // the analytic gradient against autograd, at the input, after 5 steps (Python's) and after 600 steps (Python's)
@@ -1202,7 +1202,7 @@ fn shape_relaxation_matches_python() {
                 ("r5_grad_600", &py_out[k * nh..(k + 1) * nh]),
             ] {
                 let want = fx.p3(key);
-                let got = relax_shape_gradient(&g.pairs, x0, at, r);
+                let got = relax_shape_gradient(&g.pairs, x0, at, r).unwrap();
                 let scale = want[k * nh..(k + 1) * nh]
                     .iter()
                     .flatten()
@@ -1215,7 +1215,7 @@ fn shape_relaxation_matches_python() {
             }
             let mut y = x0.to_vec();
             relax_shape(&g.pairs, &mut y, r.steps, r).unwrap(); // the setting's 600 steps
-            let ek = relax_shape_energy(&g.pairs, x0, &y, r);
+            let ek = relax_shape_energy(&g.pairs, x0, &y, r).unwrap();
             assert!(
                 (ek - e_out_py[k]).abs() <= 0.05 * e_out_py[k].abs() + 0.05,
                 "{name}: conformer {k} ends at objective {ek}, python at {}",
@@ -1751,8 +1751,8 @@ fn populations_match_python() {
             b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
         };
         // RB over the last torsion (deterministic), nested RB (statistics), counting
-        let rb0 = m_pop.state_masses(&g, &vals, &part, 0, 1);
-        let rb8 = m_pop.state_masses(&g, &vals, &part, 8, 5);
+        let rb0 = m_pop.state_masses(&g, &vals, &part, 0, 1).unwrap();
+        let rb8 = m_pop.state_masses(&g, &vals, &part, 8, 5).unwrap();
         let states = part.states(&g, &vals);
         for l in 0..part.sugars.len() {
             let k = part.n_states()[l];

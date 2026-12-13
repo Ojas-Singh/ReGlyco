@@ -120,6 +120,9 @@ fn log_softmax_weights(logits: &[f32]) -> Vec<f64> {
 
 /// `log sum exp` of terms (-inf when every term is -inf).
 fn logsumexp(v: &[f64]) -> f64 {
+    if v.iter().any(|x| x.is_nan()) {
+        return f64::NAN;
+    }
     let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if max == f64::NEG_INFINITY {
         return f64::NEG_INFINITY;

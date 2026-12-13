@@ -117,7 +117,7 @@ pub struct FlankTable {
     /// number the support flags of the populations read; the maximum over the type's chain-angle variants
     support: HashMap<String, u32>,
     /// glycans the table (and so the support counts) was built from
-    n_train: u64,
+    n_train: Option<u64>,
     rare_below: u32,
 }
 
@@ -231,15 +231,33 @@ impl FlankTable {
         // support of a linkage type: the table's block, else the largest count of the type's contexts at level a
         let (support, n_train, rare) = match raw.support {
             Some(sp) => {
-                if let Some(src) = raw.source.get("n_train").and_then(|v| v.as_u64()) {
-                    if src != sp.n_train {
+                match raw.source.get("n_train") {
+                    Some(v) => match v.as_u64() {
+                        Some(src) if src == sp.n_train => {}
+                        _ => {
+                            return Err(Error::Invalid(format!(
+                                "flank table: the support block counts {} training glycans, the source says {v}",
+                                sp.n_train
+                            )))
+                        }
+                    },
+                    None => {}
+                }
+                // a linkage type cannot be in more training glycans than there are, nor in fewer than a context of it
+                let mut level_a: HashMap<&str, u32> = HashMap::new();
+                for ((k, _), e) in &levels[3] {
+                    let c = level_a.entry(k.as_str()).or_insert(0);
+                    *c = (*c).max(e.n_glycans);
+                }
+                for (k, &c) in &sp.link_types {
+                    if u64::from(c) > sp.n_train || c < level_a.get(k.as_str()).copied().unwrap_or(0) {
                         return Err(Error::Invalid(format!(
-                            "flank table: the support block counts {} training glycans, the source {src}",
+                            "flank table: the support of {k} ({c} glycans) is inconsistent with the {} training glycans and its contexts",
                             sp.n_train
                         )));
                     }
                 }
-                (sp.link_types, sp.n_train, sp.rare_below)
+                (sp.link_types, Some(sp.n_train), sp.rare_below)
             }
             None => {
                 let mut m: HashMap<String, u32> = HashMap::new();
@@ -247,7 +265,12 @@ impl FlankTable {
                     let c = m.entry(k.clone()).or_insert(0);
                     *c = (*c).max(e.n_glycans);
                 }
-                let n = raw.source.get("n_train").and_then(|v| v.as_u64()).unwrap_or(0);
+                let n = match raw.source.get("n_train") {
+                    Some(v) => Some(v.as_u64().ok_or_else(|| {
+                        Error::Invalid(format!("flank table: source.n_train is {v}, not a count"))
+                    })?),
+                    None => None,
+                };
                 (m, n, rare_below())
             }
         };
@@ -292,7 +315,7 @@ impl FlankTable {
     }
 
     /// Number of glycans the table was built from.
-    pub fn n_train(&self) -> u64 {
+    pub fn n_train(&self) -> Option<u64> {
         self.n_train
     }
 
@@ -315,7 +338,7 @@ impl FlankTable {
         let u = |k: &str| self.source.get(k).and_then(|v| v.as_u64());
         FlankInfo {
             version: self.version,
-            n_train: Some(self.n_train),
+            n_train: self.n_train,
             n_instances: u("n_instances"),
             contexts: LEVELS
                 .iter()
@@ -1017,6 +1040,22 @@ mod tests {
         )
     }
 
+    /// A valid version 2 table: the version 1 table of the tests with its bridge means and the support of its one linkage type.
+    fn tiny_v2() -> String {
+        let t = tiny()
+            .replace("\"version\":1", "\"version\":2")
+            .replace("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,112.0],118.5")
+            .replace("[100.0,101.0,102.0,103.0]", "[100.0,101.0,102.0,103.0],117.0")
+            .replace("[1.0,2.0,3.0,4.0,5.0]", "[1.0,2.0,3.0,4.0,5.0],90.0");
+        t.trim_end().strip_suffix('}').expect("a json object").to_string()
+            + ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}}"
+    }
+
+    fn bad_in(doc: &str, from: &str, to: &str) {
+        assert!(doc.contains(from), "the fixture does not contain {from}");
+        assert!(FlankTable::from_json_str(&doc.replace(from, to)).is_err(), "accepted after replacing {from} by {to}");
+    }
+
     #[test]
     fn reads_a_table_and_backs_off() {
         let t = FlankTable::from_json_str(&tiny()).unwrap();
@@ -1060,8 +1099,14 @@ mod tests {
         };
         bad("\"flank_table\"", "\"other\"");
         bad("\"version\":1", "\"version\":3");
-        // a version 2 table has its bridge means and its support block
-        bad("\"version\":1", "\"version\":2");
+        // a version 2 table has its bridge means and its support block, each checked on its own
+        let v2 = tiny_v2();
+        FlankTable::from_json_str(&v2).expect("the v2 fixture is valid");
+        bad_in(&v2, ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}", "");
+        bad_in(&v2, ",118.5", ""); // a row without its bridge mean
+        bad_in(&v2, "\"n_train\":859,\"rare_below\"", "\"n_train\":860,\"rare_below\"");
+        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":900}");
+        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":2}");
         bad("\"counts\":{\"d\":0", "\"counts\":{\"d\":3");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0]");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,181.0]");
