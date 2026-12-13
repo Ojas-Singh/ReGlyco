@@ -274,6 +274,22 @@ conformer (`examples/tree_sample.rs --bench`):
 | 10 sugars, 117 heavy atoms | 9.1 | 0.68 | 0.001 |
 | 12 sugars, 162 heavy atoms | 11.5 | 1.09 | 0.001 |
 
+**v13 (atom graph, shape-preserving relaxation).** Same machine and method (one core, 128 conformers, three runs each, `taskset -c 19`, the
+machine shared with other jobs), preprint checkpoint with its own library and flanking-angle table, against the v9 development model above:
+
+| glycan | prepare once (tables, encoder), v9 -> v13 | network per conformer, v9 -> v13 | relaxation per conformer: v9 300 steps, v13 R5 600 steps |
+|---|---|---|---|
+| 5 sugars, 62 heavy atoms | 2.7 -> 4.7 ms | 3.4 -> 3.5 ms | 0.38 -> 0.87 ms |
+| 10 sugars, 117 heavy atoms | 5.5 -> 11.5 ms | 7.1 -> 8.0 ms | 0.72 -> 1.91 ms |
+| 12 sugars, 162 heavy atoms | 8.0 -> 12.8 ms | 9.8 -> 9.5 ms | 1.12 -> 2.78 ms |
+
+The atom graph costs once per glycan (a six-layer pass over the atoms, 2 to 5 ms), nothing per conformer; the shape-preserving relaxation
+costs 2.3 to 2.5 times the 300-step one (twice the steps, plus the centroid and well terms). The wasm32 + simd128 build under node 22, one core,
+128 conformers, without / with the relaxation: 5 sugars 9.0 / 10.2 ms (v9: 8.9 / 9.4), 10 sugars 16.5 / 20.8 ms (16.2 / 18.6), 12 sugars
+21.4 / 27.0 ms (20.3 / 24.0); the heap is 258 MB after loading (248 MB). Populations of 256 draws (nested RB, m = 8, one thread, not parallelised): 2.0 s for the 5-sugar glycan
+(sampling the 256 conformers, unrelaxed: 0.8 s) and 5.1 s for the 12-sugar glycan (2.3 s), about 2.4 times the sampling: one teacher-forced pass for the
+decoder contexts, then the re-draws of every linkage's slots. For the same accuracy counting needs about eight times the draws.
+
 With 8 threads (`RAYON_NUM_THREADS=8`, cores 5-9 and 15-17) 64 conformers of the 10-sugar glycan, relaxed, take 0.19 to 0.20 s and
 256 take 0.41 s. The batch matters because the weights (128 MB) come from main memory once per batch: for the
 10-sugar glycan the network costs 16.8 ms per conformer in a run of 16, 11.3 ms in a run of 32, 10.3 ms of 64 and

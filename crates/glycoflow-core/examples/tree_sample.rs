@@ -1,7 +1,7 @@
 //! Sample conformers of a glycan with a GlycoFlow-Tree model and write them as a multi-model PDB.
 //!
 //!     cargo run --release --example tree_sample -- --model DIR --sequence DGalpb1-4DGlcpNAcb1-OH --n 64 --seed 0 \
-//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--relaxation legacy|shape] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb
+//!         [--populations [--m 8]] [--hydrogens] [--no-polish] [--polish-steps 300] [--relaxation legacy|shape] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb
 //!     cargo run --release --example tree_sample -- --model DIR --sequence ... --n 64 --bench
 //!
 //! `DIR` is a model directory written by `scripts/export_tree_rust.py` (glycoflow.safetensors, glycoflow.json,
@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use glycoflow_core::pdb::{align_ensemble, core_atoms, write_pdb, PdbAtoms};
 use glycoflow_core::tree::{
-    hydrogens::place_hydrogens, RelaxMode, TreeModel, TreeOptions, FLANK_TABLE_FILE,
+    hydrogens::place_hydrogens, PopulationOptions, RelaxMode, TreeModel, TreeOptions, FLANK_TABLE_FILE,
 };
 use glycoflow_core::ResidueLibrary;
 
@@ -94,6 +94,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t1 = Instant::now();
     let g = model.prepare(&built)?;
     let ens = model.sample_prepared(&g, n, seed, &opts)?;
+    if flag(&args, "--populations") {
+        let m: i32 = arg(&args, "--m").map_or(Ok(8), |v| v.parse())?;
+        let t_s = t1.elapsed().as_secs_f64();
+        let t2 = Instant::now();
+        let pops = model.populations(
+            &g,
+            &ens,
+            &PopulationOptions {
+                m,
+                seed: seed + 1,
+                ..Default::default()
+            },
+            None,
+            None,
+        )?;
+        eprintln!(
+            "sampling {} conformers {:.2} s; populations (m = {m}) {:.2} s",
+            ens.count,
+            t_s,
+            t2.elapsed().as_secs_f64()
+        );
+        for lp in pops.linkages.iter().filter(|l| l.p.len() > 1) {
+            println!(
+                "linkage {} (sugar {} -> {}, {}, {} training glycans), {}:",
+                lp.label, lp.child, lp.parent, lp.flag.as_str(), lp.support, lp.estimator
+            );
+            for (a, (p, se)) in lp.angles_deg.iter().zip(lp.p.iter().zip(&lp.se)).filter(|(_, (p, _))| **p >= 0.01) {
+                println!("  {:?}  p = {p:.3} +- {se:.3}", a.iter().map(|v| v.round() as i64).collect::<Vec<_>>());
+            }
+        }
+        let sh = &pops.shape;
+        println!(
+            "shape basins: {}",
+            sh.p.iter().zip(&sh.dg_kcal).map(|(p, d)| format!("{p:.3} (dG {d:.2})")).collect::<Vec<_>>().join(", ")
+        );
+        for f in &pops.flags {
+            println!("WARNING: {f}");
+        }
+        return Ok(());
+    }
     eprintln!(
         "{} conformers of {} atoms ({} sugars) in {:.2} s",
         ens.count,
