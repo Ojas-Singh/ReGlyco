@@ -43,6 +43,13 @@ fn cases() -> Vec<String> {
     v
 }
 
+/// A test of a v13 feature on a model directory exported without it (the v9 release, whose fixtures predate the feature) is skipped with a
+/// message; with `GLYCOFLOW_REQUIRE_V13=1` it fails instead, so a v13 directory cannot pass by lacking its fixtures.
+fn skip_unless_required(why: &str) {
+    assert!(std::env::var("GLYCOFLOW_REQUIRE_V13").is_err(), "{why}");
+    println!("SKIPPED: {why}");
+}
+
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var("GLYCOFLOW_TREE_DIR").expect(IGNORE))
 }
@@ -1072,11 +1079,9 @@ fn shape_pairs_match_python() {
             continue;
         }
         let g = m.prepare(&built(&fx)).unwrap();
-        let sp = g
-            .pairs
-            .shape
-            .as_ref()
-            .expect("the model has the shape-preserving settings");
+        let Some(sp) = g.pairs.shape.as_ref() else {
+            return skip_unless_required("the model has no shape-preserving settings");
+        };
         let pairs = |v: &[(u32, u32, f32)]| -> Vec<i64> {
             v.iter().flat_map(|&(i, j, _)| [i as i64, j as i64]).collect()
         };
@@ -1111,7 +1116,9 @@ fn shape_pairs_match_python() {
         );
         checked += 1;
     }
-    assert!(checked > 0, "no fixture has the shape-preserving relaxation (export with the v13 exporter)");
+    if checked == 0 {
+        skip_unless_required("no fixture has the shape-preserving relaxation (export with the v13 exporter)");
+    }
 }
 
 #[test]
@@ -1120,7 +1127,9 @@ fn shape_pairs_are_bound_to_their_settings() {
     let m = model_shape();
     let fx = Fixture::load("core_man3");
     let g = m.prepare(&built(&fx)).unwrap();
-    let r = m.meta().relax.as_ref().unwrap();
+    let Some(r) = m.meta().relax.as_ref() else {
+        return skip_unless_required("the model has no shape-preserving settings");
+    };
     let mut x: Vec<[f32; 3]> = g.heavy.iter().map(|&a| g.template[a]).collect();
     assert!(relax_shape(&g.pairs, &mut x, 2, r).is_ok());
     // other contact settings need other pairs
@@ -1145,7 +1154,9 @@ fn shape_pairs_are_bound_to_their_settings() {
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn shape_relaxation_matches_python() {
     let m = model_shape();
-    let r = m.meta().relax.as_ref().expect("the model has the shape-preserving settings");
+    let Some(r) = m.meta().relax.as_ref() else {
+        return skip_unless_required("the model has no shape-preserving settings");
+    };
     assert_eq!((r.steps, r.w_cent, r.well), (600, 10.0, 2.0));
     let mut checked = 0;
     for name in cases() {
@@ -1271,14 +1282,18 @@ fn shape_relaxation_matches_python() {
         );
         checked += 1;
     }
-    assert!(checked > 0, "no fixture has the shape-preserving relaxation");
+    if checked == 0 {
+        skip_unless_required("no fixture has the shape-preserving relaxation");
+    }
 }
 
 #[test]
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn shape_relaxation_leaves_no_more_rejected_conformers_than_python() {
     let m = model_shape();
-    let r = m.meta().relax.as_ref().unwrap();
+    let Some(r) = m.meta().relax.as_ref() else {
+        return skip_unless_required("the model has no shape-preserving settings");
+    };
     let (mut rust_total, mut py_total, mut count) = (0f32, 0f32, 0f32);
     for name in cases() {
         let fx = Fixture::load(&name);
@@ -1372,7 +1387,9 @@ fn flank_table() -> Option<glycoflow_core::tree::FlankTable> {
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn flank_template_and_bridge_means_match_python() {
     let m = model();
-    let table = flank_table().expect("flank_table.json in the model directory");
+    let Some(table) = flank_table() else {
+        return skip_unless_required("no flank_table.json in the model directory");
+    };
     assert!(table.has_bridge_means(), "the table has no bridge-angle means");
     let mut checked = 0;
     for name in cases() {
@@ -1398,14 +1415,18 @@ fn flank_template_and_bridge_means_match_python() {
         assert!(e_flank < 1e-4, "{name}: flanked template differs by {e_flank}");
         checked += 1;
     }
-    assert!(checked > 0, "no fixture has the flank-table template (export with --flank-table)");
+    if checked == 0 {
+        skip_unless_required("no fixture has the flank-table template (export with --flank-table)");
+    }
 }
 
 #[test]
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn support_counts_match_python() {
     let m = model();
-    let table = flank_table().expect("flank_table.json in the model directory");
+    let Some(table) = flank_table() else {
+        return skip_unless_required("no flank_table.json in the model directory");
+    };
     let mut checked = 0;
     let (mut unseen, mut rare) = (0, 0);
     for name in cases() {
@@ -1436,7 +1457,9 @@ fn support_counts_match_python() {
         checked += 1;
     }
     println!("{unseen} linkages unseen, {rare} rare");
-    assert!(checked > 0, "no fixture has support counts (export with --flank-table)");
+    if checked == 0 {
+        skip_unless_required("no fixture has support counts (export with --flank-table)");
+    }
 }
 
 // -----------------------------------------------------------------------------------------------------------------
@@ -1476,7 +1499,9 @@ fn log_q_matches_python() {
         checked += 1;
     }
     println!("largest relative difference of log q {worst:.1e}");
-    assert!(checked > 0, "no fixture has log q (export with the v13 exporter)");
+    if checked == 0 {
+        skip_unless_required("no fixture has log q (export with the v13 exporter)");
+    }
 }
 
 #[test]
@@ -1626,7 +1651,9 @@ fn ensemble_shape_against_python(m: &TreeModel, key: &str, what: &str) {
         }
         checked += 1;
     }
-    assert!(checked > 0, "no fixture has the shape features of {what} ensembles");
+    if checked == 0 {
+        skip_unless_required(&format!("no fixture has the shape features of {what} ensembles"));
+    }
 }
 
 #[test]
@@ -1646,8 +1673,10 @@ fn shape_ensemble_shape_matches_python() {
 // -----------------------------------------------------------------------------------------------------------------
 
 fn pop_cases() -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir().join("pop_fixtures"))
-        .expect("pop_fixtures (scripts/tree/export_rust_pop.py)")
+    let Ok(rd) = std::fs::read_dir(dir().join("pop_fixtures")) else {
+        return Vec::new();
+    };
+    let mut v: Vec<String> = rd
         .filter_map(|e| {
             let p = e.ok()?.path();
             (p.extension()? == "safetensors").then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
@@ -1788,7 +1817,9 @@ fn populations_match_python() {
         let _ = np;
         checked += 1;
     }
-    assert!(checked > 0);
+    if checked == 0 {
+        return skip_unless_required("no pop_fixtures (scripts/tree/export_rust_pop.py)");
+    }
     assert!(worst_c < 1e-6, "partition centres differ from Python's by {worst_c}");
     assert!(worst_cnt < 1e-9, "counting differs from Python's");
     assert!(worst_rb0 < 5e-4, "RB over the last torsion differs from Python's by {worst_rb0}");
