@@ -182,6 +182,9 @@ impl FlankTable {
                 raw.levels
             )));
         }
+        if raw.version >= 2 && raw.support.is_none() {
+            return Err(Error::Invalid("flank table: a version 2 table needs its support block".into()));
+        }
         let mut levels: [HashMap<(String, usize), FlankEntry>; 6] = Default::default();
         let mut counts = [0usize; 6];
         for (i, lv) in want.iter().enumerate() {
@@ -197,6 +200,11 @@ impl FlankTable {
                 )));
             }
             for Row(key, n_chain, n_glycans, n_instances, mean, bridge) in rows {
+                if raw.version >= 2 && bridge.is_none() {
+                    return Err(Error::Invalid(format!(
+                        "flank table: level {lv}, context {key}: a version 2 row has its bridge-angle mean"
+                    )));
+                }
                 if mean.len() != n_chain + 4
                     || mean.iter().any(|a| !(*a > 0.0 && *a < 180.0))
                     || bridge.is_some_and(|b| !(b > 0.0 && b < 180.0))
@@ -222,7 +230,17 @@ impl FlankTable {
         }
         // support of a linkage type: the table's block, else the largest count of the type's contexts at level a
         let (support, n_train, rare) = match raw.support {
-            Some(sp) => (sp.link_types, sp.n_train, sp.rare_below),
+            Some(sp) => {
+                if let Some(src) = raw.source.get("n_train").and_then(|v| v.as_u64()) {
+                    if src != sp.n_train {
+                        return Err(Error::Invalid(format!(
+                            "flank table: the support block counts {} training glycans, the source {src}",
+                            sp.n_train
+                        )));
+                    }
+                }
+                (sp.link_types, sp.n_train, sp.rare_below)
+            }
             None => {
                 let mut m: HashMap<String, u32> = HashMap::new();
                 for ((k, _), e) in &levels[3] {
@@ -297,7 +315,7 @@ impl FlankTable {
         let u = |k: &str| self.source.get(k).and_then(|v| v.as_u64());
         FlankInfo {
             version: self.version,
-            n_train: u("n_train"),
+            n_train: Some(self.n_train),
             n_instances: u("n_instances"),
             contexts: LEVELS
                 .iter()
@@ -628,6 +646,8 @@ pub struct LinkReport {
 }
 
 struct Link2 {
+    /// the sugar that holds the linkage to its parent
+    sugar: usize,
     x: usize,
     chain: Vec<usize>,
     y: usize,
@@ -775,6 +795,7 @@ impl FlankPlan {
                 keys: k.cloned(),
             });
             links.push(Link2 {
+                sugar: r,
                 x: ix,
                 chain,
                 y: iy,
@@ -904,9 +925,9 @@ impl FlankPlan {
         // linkages in the same (sugar) order
         let delta: Vec<f64> = tri
             .iter()
-            .enumerate()
-            .map(|(i, &(_, [a, b, c]))| {
-                let want = match (use_bridge, self.links.get(i).and_then(|l| l.bridge)) {
+            .map(|&(s, [a, b, c])| {
+                let link = self.links.iter().find(|l| l.sugar == s);
+                let want = match (use_bridge, link.and_then(|l| l.bridge)) {
                     (true, Some(deg)) => deg.to_radians(),
                     _ => bond_angle(x0[a], x0[b], x0[c]),
                 };
@@ -1039,6 +1060,8 @@ mod tests {
         };
         bad("\"flank_table\"", "\"other\"");
         bad("\"version\":1", "\"version\":3");
+        // a version 2 table has its bridge means and its support block
+        bad("\"version\":1", "\"version\":2");
         bad("\"counts\":{\"d\":0", "\"counts\":{\"d\":3");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0]");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,181.0]");

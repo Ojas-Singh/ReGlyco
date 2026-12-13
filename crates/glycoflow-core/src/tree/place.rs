@@ -107,7 +107,7 @@ pub(crate) fn place(
     mut driver: Driver<'_>,
     mut rec: Option<&mut Record>,
     mut final_x: Option<&mut Vec<P3>>,
-    mut slot_nll: Option<&mut Vec<f32>>,
+    mut slot_nll: Option<&mut Vec<f64>>,
     mut ctx_out: Option<&mut Vec<f32>>,
 ) -> Vec<f32> {
     let t: &TreeTables = &g.tables;
@@ -395,7 +395,7 @@ pub(crate) fn place(
                         nll_circ(lg, mm, consts.kappa_clamp, chosen[bi])
                     } else {
                         nll_real(lg, mm, consts.log_scale_clamp, chosen[bi])
-                    } as f32;
+                    };
                 }
                 if let Some(rc) = rec.as_deref_mut() {
                     if circ {
@@ -510,6 +510,19 @@ pub(crate) fn slot_chain(
     let ns = net.slot_blocks.len();
     let sh = consts.head_dim_slots;
     let enc = &g.enc;
+    if rows == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    assert!(
+        k < t.n_sugars
+            && first_v <= last_v
+            && last_v < nv
+            && t.slot_kind[k * nv + last_v] == KIND_TORS
+            && cg.len() == rows * dh
+            && given.len() == rows * nv
+            && rngs.len() == rows,
+        "slot_chain: the sugar, the slots or the rows do not fit the glycan"
+    );
     let mut ks = vec![vec![0f32; rows * nv * dh]; ns];
     let mut vs = vec![vec![0f32; rows * nv * dh]; ns];
     let mut prev = vec![0f32; rows * dh];

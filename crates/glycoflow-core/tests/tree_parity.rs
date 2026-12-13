@@ -1116,6 +1116,33 @@ fn shape_pairs_match_python() {
 
 #[test]
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
+fn shape_pairs_are_bound_to_their_settings() {
+    let m = model_shape();
+    let fx = Fixture::load("core_man3");
+    let g = m.prepare(&built(&fx)).unwrap();
+    let r = m.meta().relax.as_ref().unwrap();
+    let mut x: Vec<[f32; 3]> = g.heavy.iter().map(|&a| g.template[a]).collect();
+    assert!(relax_shape(&g.pairs, &mut x, 2, r).is_ok());
+    // other contact settings need other pairs
+    let mut other = r.clone();
+    other.min_sep = 3;
+    assert!(relax_shape(&g.pairs, &mut x, 2, &other).is_err());
+    let mut other = r.clone();
+    other.contact_floors.insert("CC".into(), 3.5);
+    assert!(relax_shape(&g.pairs, &mut x, 2, &other).is_err());
+    // the legacy pairs are for the legacy relaxation only
+    let legacy = RelaxPairs::new(&g.glycan.topology, &g.glycan.res_ids, &g.glycan.elements, &g.heavy, &m.meta().polish);
+    assert!(relax_shape(&legacy, &mut x, 2, r).is_err());
+    // a model without the shape-preserving settings refuses the mode
+    assert!(model().relax_as(&g, &mut g.template.clone(), 1, RelaxMode::Shape).is_ok() == model().meta().relax.is_some());
+    // an exact number of steps: zero steps change nothing
+    let before = x.clone();
+    relax_shape(&g.pairs, &mut x, 0, r).unwrap();
+    assert_eq!(x, before);
+}
+
+#[test]
+#[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn shape_relaxation_matches_python() {
     let m = model_shape();
     let r = m.meta().relax.as_ref().expect("the model has the shape-preserving settings");
@@ -1142,7 +1169,7 @@ fn shape_relaxation_matches_python() {
                 (relax_shape_energy(&g.pairs, x0, x0, r) - e_in_py[k]).abs() / e_in_py[k].abs().max(1e-3),
             );
             let mut y5 = x0.to_vec();
-            relax_shape(&g.pairs, &mut y5, 5, r);
+            relax_shape(&g.pairs, &mut y5, 5, r).unwrap();
             // Adam turns a gradient that is zero in one implementation and 1e-9 in the other into a step of the full learning rate
             // for an atom that has no other force (its first step), so a few atoms may differ by up to 0.05 A after five steps:
             // the gradient of the objective, which does not have that sensitivity, is compared below
@@ -1176,7 +1203,7 @@ fn shape_relaxation_matches_python() {
                 }
             }
             let mut y = x0.to_vec();
-            relax_shape(&g.pairs, &mut y, 0, r); // 0: the setting's 600 steps
+            relax_shape(&g.pairs, &mut y, r.steps, r).unwrap(); // the setting's 600 steps
             let ek = relax_shape_energy(&g.pairs, x0, &y, r);
             assert!(
                 (ek - e_out_py[k]).abs() <= 0.05 * e_out_py[k].abs() + 0.05,
@@ -1212,7 +1239,7 @@ fn shape_relaxation_matches_python() {
         let mut sv_rs = Vec::new();
         for k in 0..sv_in.len() / nh {
             let mut y = sv_in[k * nh..(k + 1) * nh].to_vec();
-            relax_shape(&g.pairs, &mut y, 0, r);
+            relax_shape(&g.pairs, &mut y, r.steps, r).unwrap();
             sv_rs.extend(y);
         }
         let (si, so_py) = (severe(&g.pairs, &sv_in, nh), severe(&g.pairs, &sv_out, nh));
@@ -1271,7 +1298,7 @@ fn shape_relaxation_leaves_no_more_rejected_conformers_than_python() {
         let mut out_h = Vec::new();
         for k in 0..b {
             let mut y = x_in[k * n..(k + 1) * n].to_vec();
-            m.relax_as(&g, &mut y, 0, RelaxMode::Shape);
+            m.relax_as(&g, &mut y, r.steps, RelaxMode::Shape).unwrap();
             place_hydrogens(&x_in[k * n..(k + 1) * n], &mut y, &g.h_frames);
             out_h.extend(y);
         }
@@ -1432,20 +1459,20 @@ fn log_q_matches_python() {
         let (r, v) = (t.n_sugars, t.n_slots);
         let order = order_of(&fx.usizes("rp_rank"));
         let vals = fx.f32("rp_vals");
-        let nll = m.slot_nll(&g, &order, &vals);
+        let nll = m.slot_nll(&g, &order, &vals).unwrap();
         let (want, want_sugar) = (fx.f32("rp_logp"), fx.f32("rp_by_sugar"));
         let b = want.len();
         for k in 0..b {
-            let got: f64 = -nll[k * r * v..(k + 1) * r * v].iter().map(|&x| x as f64).sum::<f64>();
+            let got: f64 = -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>();
             let d = (got - want[k] as f64).abs();
             worst = worst.max(d / (want[k].abs() as f64).max(1.0));
             assert!(d < 5e-3 * (1.0 + want[k].abs() as f64 * 1e-2), "{name}: log q {got} against {}", want[k]);
             for s in 0..r {
-                let gs: f64 = -nll[(k * r + s) * v..(k * r + s + 1) * v].iter().map(|&x| x as f64).sum::<f64>();
+                let gs: f64 = -nll[(k * r + s) * v..(k * r + s + 1) * v].iter().sum::<f64>();
                 assert!((gs - want_sugar[k * r + s] as f64).abs() < 2e-3, "{name}: log q of sugar {s}: {gs} against {}", want_sugar[k * r + s]);
             }
         }
-        println!("{name:20} log q of {b} recorded draws: {:?} (python {:?})", (0..b).map(|k| -nll[k * r * v..(k + 1) * r * v].iter().sum::<f32>()).collect::<Vec<_>>(), want);
+        println!("{name:20} log q of {b} recorded draws: {:?} (python {:?})", (0..b).map(|k| -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>()).collect::<Vec<_>>(), want);
         checked += 1;
     }
     println!("largest relative difference of log q {worst:.1e}");
@@ -1461,10 +1488,10 @@ fn the_sampler_reports_the_log_q_of_its_draws() {
     let ens = m
         .sample_prepared(&g, 24, 11, &TreeOptions { polish: false, ..Default::default() })
         .unwrap();
-    let nll = m.slot_nll(&g, &g.tables.order, &ens.values);
+    let nll = m.slot_nll(&g, &g.tables.order, &ens.values).unwrap();
     let (r, v) = (g.tables.n_sugars, g.tables.n_slots);
     for k in 0..ens.count {
-        let again: f64 = -nll[k * r * v..(k + 1) * r * v].iter().map(|&x| x as f64).sum::<f64>();
+        let again: f64 = -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>();
         assert!(
             (again - ens.log_q[k]).abs() < 2e-2,
             "conformer {k}: log q {} at sampling, {again} replayed",

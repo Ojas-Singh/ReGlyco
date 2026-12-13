@@ -117,7 +117,7 @@ pub struct TreeEnsemble {
     /// negative log density of every slot value under the mixture the sampler drew it from, `count * R * V` (0 at a padded
     /// slot): `-log_q[i]` is the sum over conformer `i`'s slots. The density is that of the draw before the relaxation, over the
     /// slot values (flat measure in radians and standard units), not of the relaxed Cartesian conformer
-    pub slot_nll: Vec<f32>,
+    pub slot_nll: Vec<f64>,
     /// log q of every conformer: the log density of its draw under the sampler (nats; `glycoflow.tree.logprob.draw_log_prob`)
     pub log_q: Vec<f64>,
     pub n_sugars: usize,
@@ -225,15 +225,16 @@ impl TreeModel {
         }
     }
 
-    fn relax_conformer(&self, g: &TreeGlycan, h: &mut [P3], steps: usize, mode: RelaxMode) {
+    fn relax_conformer(&self, g: &TreeGlycan, h: &mut [P3], steps: usize, mode: RelaxMode) -> Result<()> {
         match self.shape_of(mode) {
             Some(r) => {
-                relax::relax_shape(&g.pairs, h, steps, r);
+                relax::relax_shape(&g.pairs, h, steps, r)?;
             }
             None => {
                 relax::relax(&g.pairs, h, steps, &self.meta.polish);
             }
         }
+        Ok(())
     }
 
     /// [`TreeModel::load`] with the text of the model directory's `flank_table.json` (`None`: no table, the plain template,
@@ -427,7 +428,7 @@ impl TreeModel {
         for row in parts.into_iter().flatten() {
             coords.extend(row.coords);
             values.extend(row.values);
-            log_q.push(-row.slot_nll.iter().map(|&v| v as f64).sum::<f64>());
+            log_q.push(-row.slot_nll.iter().sum::<f64>());
             slot_nll.extend(row.slot_nll);
         }
         Ok(TreeEnsemble {
@@ -474,7 +475,7 @@ impl TreeModel {
             .map(|i| draw::conformer_stream(seed, (first + i) as u64))
             .collect();
         let mut xs = Vec::new();
-        let mut nll = vec![0f32; m * r * nv];
+        let mut nll = vec![0f64; m * r * nv];
         let vals = place(
             &self.net,
             g,
@@ -494,7 +495,8 @@ impl TreeModel {
                 let mut y: Vec<P3> = x.to_vec();
                 if opts.polish {
                     let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
-                    self.relax_conformer(g, &mut h, steps, self.relax_mode);
+                    self.relax_conformer(g, &mut h, steps, self.relax_mode)
+                        .expect("the relaxation of the model is valid for its glycans");
                     for (k, &a) in g.heavy.iter().enumerate() {
                         y[a] = h[k];
                     }
@@ -562,11 +564,35 @@ impl TreeModel {
     /// The negative log density of every slot value of `vals` [B*R*V] under the model, the sugars placed in `order` and the
     /// geometry rebuilt from the values placed so far (the density of a draw of the sampler: `glycoflow.tree.logprob.draw_log_prob`;
     /// the order of the sampler is `g.tables.order`). Returns the per-slot values [B*R*V] (0 at a padded slot); `-sum` over a
-    /// conformer's slots is its log q.
-    pub fn slot_nll(&self, g: &TreeGlycan, order: &[usize], vals: &[f32]) -> Vec<f32> {
+    /// conformer's slots is its log q. Fails unless `vals` holds whole conformers of this glycan and `order` places every sugar
+    /// after its parent.
+    pub fn slot_nll(&self, g: &TreeGlycan, order: &[usize], vals: &[f32]) -> Result<Vec<f64>> {
         let t = &g.tables;
-        let b = vals.len() / (t.n_sugars * t.n_slots);
-        let mut nll = vec![0f32; vals.len()];
+        let row = t.n_sugars * t.n_slots;
+        if row == 0 || vals.len() % row != 0 {
+            return Err(Error::Invalid(format!(
+                "slot_nll: {} values are not whole conformers of {} sugars x {} slots",
+                vals.len(),
+                t.n_sugars,
+                t.n_slots
+            )));
+        }
+        let mut rank = vec![usize::MAX; t.n_sugars];
+        for (p, &s) in order.iter().enumerate() {
+            if s >= t.n_sugars || rank[s] != usize::MAX {
+                return Err(Error::Invalid("slot_nll: the placement order is not a permutation of the sugars".into()));
+            }
+            rank[s] = p;
+        }
+        if order.len() != t.n_sugars
+            || (0..t.n_sugars).any(|s| t.parent[s] != s && rank[t.parent[s]] >= rank[s])
+        {
+            return Err(Error::Invalid(
+                "slot_nll: the placement order must place every sugar after its parent".into(),
+            ));
+        }
+        let b = vals.len() / row;
+        let mut nll = vec![0f64; vals.len()];
         place(
             &self.net,
             g,
@@ -579,7 +605,7 @@ impl TreeModel {
             Some(&mut nll),
             None,
         );
-        nll
+        Ok(nll)
     }
 
     fn new_record(&self, g: &TreeGlycan, b: usize) -> Record {
@@ -606,24 +632,37 @@ impl TreeModel {
         geom::geo_features(&g.tables, &self.meta.constants, x)
     }
 
-    /// Relax the heavy atoms of one conformer in place (`x` holds every atom) with the model's relaxation ([`RelaxMode`]);
-    /// `steps == 0` uses the model's setting.
+    /// Relax the heavy atoms of one conformer in place (`x` holds every atom) with the model's relaxation ([`RelaxMode`]) for exactly
+    /// `steps` steps (the default number of the relaxation in use is [`TreeModel::relax_steps`]).
     pub fn relax(&self, g: &TreeGlycan, x: &mut [P3], steps: usize) {
-        self.relax_as(g, x, steps, self.relax_mode);
+        self.relax_as(g, x, steps, self.relax_mode)
+            .expect("the model's own relaxation mode is valid");
     }
 
-    /// [`TreeModel::relax`] with a chosen relaxation (the parity tests of the legacy and the shape-preserving one share a model).
-    pub fn relax_as(&self, g: &TreeGlycan, x: &mut [P3], steps: usize, mode: RelaxMode) {
+    /// [`TreeModel::relax`] with a chosen relaxation (the parity tests of the legacy and the shape-preserving one share a model); fails
+    /// for [`RelaxMode::Shape`] on a model without the shape-preserving settings.
+    pub fn relax_as(&self, g: &TreeGlycan, x: &mut [P3], steps: usize, mode: RelaxMode) -> Result<()> {
+        if mode == RelaxMode::Shape && self.meta.relax.is_none() {
+            return Err(Error::Invalid(
+                "this model has no shape-preserving relaxation (glycoflow.json has no \"relax\" block)".into(),
+            ));
+        }
         let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
-        self.relax_conformer(g, &mut h, self.relax_steps_as(steps, mode), mode);
+        self.relax_conformer(g, &mut h, steps, mode)?;
         for (k, &a) in g.heavy.iter().enumerate() {
             x[a] = h[k];
         }
+        Ok(())
+    }
+
+    /// Steps of the relaxation `mode` selects when none are asked for: the model's setting (300 legacy, 600 shape-preserving).
+    pub fn relax_steps(&self, mode: RelaxMode) -> usize {
+        self.relax_steps_as(0, mode)
     }
 }
 
 struct Row {
     coords: Vec<P3>,
     values: Vec<f32>,
-    slot_nll: Vec<f32>,
+    slot_nll: Vec<f64>,
 }

@@ -110,19 +110,20 @@ pub fn log_i0e(x: f64) -> f64 {
     }
 }
 
+/// `log softmax` of the mixture logits in f64, computed from the shifted logits (a large common offset does not cancel the result).
 fn log_softmax_weights(logits: &[f32]) -> Vec<f64> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
-    let lse = max
-        + logits
-            .iter()
-            .map(|&l| (l as f64 - max).exp())
-            .sum::<f64>()
-            .ln();
-    logits.iter().map(|&l| l as f64 - lse).collect()
+    let sum: f64 = logits.iter().map(|&l| (l as f64 - max).exp()).sum();
+    let lse = sum.ln();
+    logits.iter().map(|&l| (l as f64 - max) - lse).collect()
 }
 
+/// `log sum exp` of terms (-inf when every term is -inf).
 fn logsumexp(v: &[f64]) -> f64 {
     let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if max == f64::NEG_INFINITY {
+        return f64::NEG_INFINITY;
+    }
     max + v.iter().map(|&x| (x - max).exp()).sum::<f64>().ln()
 }
 
@@ -177,6 +178,19 @@ mod tests {
         }
         // continuity at the switch between the series and the asymptotic expansion
         assert!((log_i0e(30.0) - log_i0e(30.0 + 1e-7)).abs() < 2e-8);
+    }
+
+    #[test]
+    fn the_normalisation_survives_a_large_common_offset() {
+        // two equal weights: the log weights are -ln 2 whatever the logits' common offset
+        let at = |off: f32| nll_real(&[off, off, 0.0, 0.0, 0.0, 0.0], 2, [-6.0, 3.0], 0.0);
+        let want = at(0.0);
+        // two identical standard normals at their mean: the density is 1 / sqrt(2 pi)
+        assert!((want - 0.5 * (2.0 * std::f64::consts::PI).ln()).abs() < 1e-12, "{want}");
+        for off in [1e10f32, 1e20, -1e10] {
+            assert!((at(off) - want).abs() < 1e-12, "{off}: {} vs {want}", at(off));
+        }
+        assert_eq!(logsumexp(&[f64::NEG_INFINITY, f64::NEG_INFINITY]), f64::NEG_INFINITY);
     }
 
     #[test]

@@ -352,6 +352,19 @@ impl TreeMeta {
                 )));
             }
         }
+        if let Some(r) = &m.relax {
+            let finite = [r.lr, r.w_rep, r.w_cent, r.cent_max, r.well, r.well_centre, r.well_width]
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0);
+            if !finite || r.steps == 0 || (r.well > 0.0 && r.well_width <= 0.0) || r.contact_floors.values().any(|f| !f.is_finite() || *f <= 0.0) {
+                return Err(Error::Invalid(
+                    "the relax block of glycoflow.json has a negative, non-finite or zero setting (steps, a well without a width, a floor)".into(),
+                ));
+            }
+            if let Some(bad) = r.contact_floors.keys().find(|k| !["CC", "CP", "DD", "DA", "AA"].contains(&k.as_str())) {
+                return Err(Error::Invalid(format!("the relax block has a floor for an unknown pair class {bad:?}")));
+            }
+        }
         if m.config.head != "mixture" {
             return Err(Error::Invalid(format!(
                 "only the mixture head is supported (this model has head {:?})",

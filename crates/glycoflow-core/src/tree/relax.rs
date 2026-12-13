@@ -7,6 +7,7 @@
 //! rebuilt before any atom could have moved far enough to make a missing pair matter.
 
 use super::meta::{PolishSettings, ShapeRelax};
+use crate::error::{Error, Result};
 use crate::geometry::P3;
 use crate::quality::vdw_radius;
 use crate::topology::Topology;
@@ -35,6 +36,27 @@ pub struct ShapePairs {
     pub repel: Vec<(u32, u32, f32)>,
     /// donor-involving O / N contact pairs: the pairs of the well
     pub well: Vec<(u32, u32)>,
+    /// what the typed floors and the well pairs were built for (`ShapeRelax::pair_key`): a relaxation with other settings needs other pairs
+    pub key: PairKey,
+}
+
+/// The settings the contact pairs of the shape-preserving relaxation depend on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairKey {
+    pub floors: [Option<f32>; 5],
+    pub min_sep: usize,
+    pub well: bool,
+}
+
+impl ShapeRelax {
+    /// The settings the pair lists of [`RelaxPairs::with_shape`] depend on.
+    pub fn pair_key(&self) -> PairKey {
+        PairKey {
+            floors: self.floors(),
+            min_sep: self.min_sep,
+            well: self.well > 0.0,
+        }
+    }
 }
 
 impl RelaxPairs {
@@ -117,24 +139,21 @@ impl RelaxPairs {
         let floors = r.floors();
         let mut repel = self.repel.clone();
         let mut well = Vec::new();
-        // the repel list is in (i, j) row-major order: walk both together
+        // `repel` is in (i, j) row-major order: a cursor walks it together with the pairs
         let mut k = 0usize;
         for i in 0..nh {
             for j in i + 1..nh {
+                let in_repel = k < repel.len() && repel[k].0 as usize == i && repel[k].1 as usize == j;
+                let idx = k;
+                if in_repel {
+                    k += 1;
+                }
                 let (hi, hj) = (heavy[i], heavy[j]);
                 let td = topology.topo_dist[hi * n + hj];
-                // (a pair is in `repel` when td >= repel_bonds, which every contact pair (td >= 4) satisfies for the usual setting)
-                let in_repel = k < repel.len() && repel[k].0 as usize == i && repel[k].1 as usize == j;
-                if !in_repel {
+                if td < 4 || res_ids[hi] == res_ids[hj] || sep(res_ids[hi], res_ids[hj]) < r.min_sep {
                     continue;
                 }
-                let idx = k;
-                k += 1;
-                if td < 4 || res_ids[hi] == res_ids[hj] || sep(res_ids[hi], res_ids[hj]) < r.min_sep
-                {
-                    continue;
-                }
-                // class: CC, CP, DD, DA, AA or other
+                // class: CC, CP, DD, DA, AA or other; the donor-involving O / N pairs are the well's
                 let (cls, in_well) = if is_c[i] && is_c[j] {
                     (Some(0), false)
                 } else if (is_c[i] && polar[j]) || (polar[i] && is_c[j]) {
@@ -148,8 +167,8 @@ impl RelaxPairs {
                 } else {
                     (None, false)
                 };
-                if let Some(c) = cls {
-                    if let Some(f) = floors[c] {
+                if in_repel {
+                    if let Some(f) = cls.and_then(|c| floors[c]) {
                         repel[idx].2 = f;
                     }
                 }
@@ -169,7 +188,12 @@ impl RelaxPairs {
             .filter(|rg| rg.atoms.iter().all(|a| col.contains_key(a)))
             .map(|rg| rg.atoms.iter().map(|a| col[a]).collect())
             .collect();
-        self.shape = Some(ShapePairs { rings, repel, well });
+        self.shape = Some(ShapePairs {
+            rings,
+            repel,
+            well,
+            key: r.pair_key(),
+        });
         self
     }
 }
@@ -258,20 +282,21 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
 
 /// The shape-preserving relaxation of v13 (`glycoflow.tree.relax.relax` with `SHAPE_PRESERVING`): the objective of [`relax`] with
 /// the typed contact floors in place of the van der Waals floors, an elastic restraint on every ring-centroid distance below
-/// `cent_max` towards its value in the input, and the donor-acceptor well. `steps == 0` uses the setting's. The pairs must come
-/// from [`RelaxPairs::with_shape`].
-pub fn relax_shape(
-    p: &RelaxPairs,
-    x: &mut [P3],
-    steps: usize,
-    r: &ShapeRelax,
-) -> usize {
-    let sp = p
-        .shape
-        .as_ref()
-        .expect("relax_shape: the pairs were not built with RelaxPairs::with_shape");
-    let steps = if steps == 0 { r.steps } else { steps };
-    relax_with(
+/// `cent_max` towards its value in the input, and the donor-acceptor well, for exactly `steps` steps (`r.steps` is the setting's
+/// number). The pairs must come from [`RelaxPairs::with_shape`] with the same settings; otherwise this fails.
+pub fn relax_shape(p: &RelaxPairs, x: &mut [P3], steps: usize, r: &ShapeRelax) -> Result<usize> {
+    let sp = p.shape.as_ref().ok_or_else(|| {
+        Error::Invalid("relax_shape: the pairs were not built with RelaxPairs::with_shape".into())
+    })?;
+    if sp.key != r.pair_key() {
+        return Err(Error::Invalid(
+            "relax_shape: the pairs were built for other contact settings (floors, min_sep, well)".into(),
+        ));
+    }
+    if r.well > 0.0 && !(r.well_width.is_finite() && r.well_width > 0.0 && r.well_centre.is_finite()) {
+        return Err(Error::Invalid("relax_shape: the well needs a finite centre and a positive width".into()));
+    }
+    Ok(relax_with(
         p,
         x,
         steps,
@@ -279,7 +304,7 @@ pub fn relax_shape(
         r.w_rep,
         &sp.repel,
         Some(Shape { pairs: sp, cfg: r }),
-    )
+    ))
 }
 
 /// Objective of the shape-preserving relaxation at `y` against the input `x0` (rest lengths and ring-centroid distances).
@@ -321,8 +346,11 @@ pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -
         }
     }
     for &(i, j) in &sp.well {
-        let u = (dist(y[i as usize], y[j as usize]) - r.well_centre) / r.well_width;
-        e -= r.well * (-0.5 * u * u).exp();
+        let d = dist(y[i as usize], y[j as usize]);
+        if d < well_cutoff(r) {
+            let u = (d - r.well_centre) / r.well_width;
+            e -= r.well * (-0.5 * u * u).exp();
+        }
     }
     e
 }
@@ -355,7 +383,7 @@ pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax)
     }
     for &(i, j) in &sp.well {
         let d = dist(y[i as usize], y[j as usize]);
-        if d > 0.0 {
+        if d > 0.0 && d < well_cutoff(r) {
             let u = (d - r.well_centre) / r.well_width;
             pair(i as usize, j as usize, r.well * (-0.5 * u * u).exp() * u / r.well_width / d);
         }
@@ -388,9 +416,14 @@ pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax)
     g
 }
 
-/// Distance beyond which a well pair contributes nothing that survives Adam's epsilon (the well is a Gaussian of width 0.25 A
-/// about 2.85 A: its value at 6 A is `exp(-79)`).
-const WELL_CUTOFF: f32 = 6.0;
+/// The well is a Gaussian: beyond its centre plus this many widths it is `exp(-72)` (about 5e-32, below anything Adam's epsilon of 1e-8
+/// lets through), so pairs farther apart are left out of the neighbour list and, to give the objective one definition, out of
+/// [`relax_shape_energy`] and [`relax_shape_gradient`].
+const WELL_WIDTHS: f32 = 12.0;
+
+fn well_cutoff(r: &ShapeRelax) -> f32 {
+    r.well_centre + WELL_WIDTHS * r.well_width
+}
 
 fn relax_with(
     p: &RelaxPairs,
@@ -451,7 +484,7 @@ fn relax_with(
             if let Some(sh) = &shape {
                 well_list.clear();
                 well_list.extend(sh.pairs.well.iter().copied().filter(|&(i, j)| {
-                    dist(x[i as usize], x[j as usize]) < WELL_CUTOFF + skin
+                    dist(x[i as usize], x[j as usize]) < well_cutoff(sh.cfg) + skin
                 }));
             }
             built_at.copy_from_slice(x);
@@ -511,7 +544,7 @@ fn relax_with(
                     let (i, j) = (i as usize, j as usize);
                     let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
                     let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
-                    if d > 0.0 {
+                    if d > 0.0 && d < well_cutoff(sh.cfg) {
                         let u = (d - sh.cfg.well_centre) / sh.cfg.well_width;
                         let c = sh.cfg.well * (-0.5 * u * u).exp() * u / sh.cfg.well_width / d;
                         for k in 0..3 {
