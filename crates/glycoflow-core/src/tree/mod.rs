@@ -29,6 +29,7 @@ pub mod meta;
 mod net;
 mod nn;
 mod place;
+pub mod populations;
 pub mod relax;
 pub mod tables;
 
@@ -41,6 +42,9 @@ pub use flank::{
     link_support, FlankInfo, FlankPlan, FlankTable, LinkReport, LinkSupport, Support, FLANK_TABLE_FILE,
 };
 pub use meta::{ShapeRelax, TreeConfig, TreeConstants, TreeMeta};
+pub use populations::{
+    LinkagePartition, LinkagePopulation, PopulationOptions, Populations, ShapeBasins, ShapePopulation,
+};
 pub use net::Encoded;
 pub use place::Record;
 pub use tables::{TreeTables, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS};
@@ -481,6 +485,7 @@ impl TreeModel {
             None,
             Some(&mut xs),
             Some(&mut nll),
+            None,
         );
         let steps = self.relax_steps_as(opts.polish_steps, self.relax_mode);
         (0..m)
@@ -527,6 +532,7 @@ impl TreeModel {
             Some(&mut rec),
             None,
             None,
+            None,
         );
         rec
     }
@@ -547,6 +553,7 @@ impl TreeModel {
             Driver::Given(vals),
             Some(&mut rec),
             Some(&mut x),
+            None,
             None,
         );
         (rec, x)
@@ -570,6 +577,7 @@ impl TreeModel {
             None,
             None,
             Some(&mut nll),
+            None,
         );
         nll
     }

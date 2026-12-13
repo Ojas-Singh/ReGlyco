@@ -46,6 +46,60 @@ instead of the whole decoder, and the topology encoder runs once per glycan for 
 go through every matrix product together; every output element is the same sequence of operations whatever the batch, so
 a conformer's result does not depend on which others share its batch.
 
+## GlycoFlow-Tree v13 in the engine
+
+The v13 model (the preprint and release checkpoints of the final training, `--atom-graph --graph-dim 128 --graph-layers 6
+--no-res-tokens`) differs from the v9 release in three places, all of them in the files of the model directory and in
+`glycoflow-core` only (the Rust API is unchanged):
+
+* **The atom graph** (`tree/graph.rs`, `net.rs`, `TreeTables::{chir, link_atom, slot_atom, slot_atom_ok}`). A message-passing network over
+  the bond graph of the built glycan (hydrogens included) gives every atom a state from its element, atom name, ring flag and the
+  tetrahedral sense of its carbon (the sign of the volume of the first three heavy neighbours, ring neighbours first, then by element and
+  name; 0 below 1.2 A^3: `tables::chirality_tags`, computed from the library template of the sequence). Six residual layers of width 128,
+  two edge types (a bond inside a sugar, a bond across a glycosidic link). The states are computed once per glycan, at `prepare`, and feed
+  the topology encoder at three places: the mean of a sugar's atoms joins its token, the states of the two atoms of its bond to the parent join
+  it too, and the states of the (up to four) atoms of every slot are added to the slot's identity. The placement loop, the decoder and the
+  cost per conformer are those of v9. `use_res_tokens: false` drops the residue-type and link-code embeddings (the sugar token pools the
+  element, name and ring-flag embeddings of its atoms only); the model then knows a sugar through its atoms alone, which is what lets it
+  place a linkage type it was never trained on.
+* **The shape-preserving relaxation** (`relax::relax_shape`, `glycoflow.json` `relax`). The relaxation of `relax` above plus an elastic
+  restraint on every ring-centroid distance below 12 A towards its value in the sampled conformer (weight 10), floors per pair class at the
+  contact walls of the MD ensembles instead of the van der Waals floor (C..C 3.4, C..O/N 3.0, donor-donor 2.6, donor-acceptor 2.55,
+  acceptor-acceptor 2.85 A, for heavy atoms of different residues at least four bonds and two glycosidic linkages apart), and a Gaussian well
+  (depth 2, centre 2.85 A, width 0.25 A) on the donor-involving O / N pairs, 600 steps. The compact states of a glycan (a sugar folded back onto
+  its own arm) keep their weight: the fold-back loss of the relaxation on G45598BE falls from 3.7 to 1.1 points. It is the default when the
+  model directory has the `relax` block (`RelaxMode::Auto`); `TreeModel::set_relaxation(RelaxMode::Legacy)` gives the v9 relaxation.
+  A donor is a heavy O or N atom that carries a hydrogen in the built structure, so the structure must be built with its hydroxyl hydrogens
+  (the v2 library does that).
+* **Flanking-angle table, format 2** (`flank.rs`). Every context also holds the mean bridge angle C1'-O-Cx (`bridge_mean`), which a sampler
+  without a bridge-angle slot (GlycoFlow) takes for its template (`FlankPlan::apply_bridge`; GlycoFlow-Tree samples the angle and does
+  not use it), and the file holds the number of training glycans of every linkage type (`support`, the level-a counts): `link_support`
+  returns, per sugar, the count, the label and the flag (`unseen` 0, `rare` below 5, `ok`; `unknown` for a linkage the table cannot match).
+  A table is bound to its weights by `source.weights_sha256`. The reader still reads format 1.
+
+**Populations** (`tree/populations.rs`, the port of `glycoflow/tree/basins.py`; `TreeModel::populations`, `TreeModel::state_masses`). A
+probability must be a mass: the fraction of the draws in a *linkage state* (the Voronoi cells of the linkage's torsions, centres from the
+peaks of the smoothed histogram holding at least 3 % of the draws) or in a *shape basin* (k-means on the ring-centroid distances, k = min(5,
+sugars)). Linkage states are estimated by nested Rao-Blackwellisation: the decoder context of every sugar of every draw is taken from one
+teacher-forced pass in the sampler's order, then the linkage's own slots are re-drawn `m` times (default 8) given that context and the draw's
+earlier slots, and the last multi-cell torsion enters by the exact mass of its cells under the von Mises mixture at that point (48-node
+Gauss-Legendre quadrature). The estimate is unbiased and has about a twelfth of the variance of counting at the same number of draws (the
+study: 512 draws reach the pass share that counting reaches with 2,048); shape basins have no cheaper estimator and are counted, with Jeffreys
+intervals. The result carries the support flag of every linkage (`unseen`, `rare`, `ok`, `unknown`; from the flanking-angle table) and
+sentences for the linkages the training set does not cover, the basin of each relaxed conformer when the ensemble holds the heavy atoms,
+and `dG` of the shape basins in kcal/mol relative to the largest. Populations are those of the raw draws on the sampler's template, not
+Boltzmann weights. Not ported: the typicality levels (the slot-wise highest-density tails) and the sharpness calibration of unseen linkages
+(`calibration.py`; the Python reference is the specification).
+
+`TreeEnsemble::log_q` is the log density of each draw under the sampler (nats; the slot values are the variables, flat measure in radians
+and standard units: it is not the density of the relaxed Cartesian conformer) and `slot_nll` the contribution of every slot;
+`TreeModel::slot_nll` scores given slot values the same way. `TreeModel::info()` reports the atom graph, the relaxation and the table.
+
+The exporter is `scripts/tree/export_rust.py` of the GlycoFlow `v13-rust` branch (it now exports atom-graph checkpoints, writes
+`flank_table.json` with `--flank-table`, and the fixtures of the tests below with `--fixtures`); `scripts/tree/export_rust_flank.py` writes the
+flank fixtures. The weights, the residue library and the flanking-angle table of a model are a set built from one training set; the residue
+library is the regularised library v2 (`scripts/data/md_geometry.py` and `regularise_library.py --md`) of that training set.
+
 ## Using it
 
 ```rust

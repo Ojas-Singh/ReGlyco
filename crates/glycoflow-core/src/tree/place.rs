@@ -108,6 +108,7 @@ pub(crate) fn place(
     mut rec: Option<&mut Record>,
     mut final_x: Option<&mut Vec<P3>>,
     mut slot_nll: Option<&mut Vec<f32>>,
+    mut ctx_out: Option<&mut Vec<f32>>,
 ) -> Vec<f32> {
     let t: &TreeTables = &g.tables;
     let cfg = &net.cfg;
@@ -316,6 +317,11 @@ pub(crate) fn place(
         }
         // ---- the slots of the sugar, one after the other ------------------------------------------------------------
         let cg = ln_lin(&net.ctx_ln, &net.ctx, &gq, b);
+        if let Some(c) = ctx_out.as_deref_mut() {
+            for bi in 0..b {
+                c[(bi * r + k) * dh..(bi * r + k + 1) * dh].copy_from_slice(&cg[bi * dh..(bi + 1) * dh]);
+            }
+        }
         let used = t.used[k];
         let ns = net.slot_blocks.len();
         let sh = net.consts.head_dim_slots;
@@ -474,4 +480,100 @@ fn pair_bias(
         }
     }
     lin.apply(&ln.apply(&z, m), m)
+}
+
+/// The slots of one sugar for `rows` rows that share nothing but the model: each row has its decoder context `cg` (`ctx.1(ctx.0(g))`,
+/// `[rows, slot_dim]`, what [`place`] computes before a sugar's slots) and the values `given` `[rows, V]` of the slots before
+/// `first_v`; the slots `first_v ..= last_v - 1` are drawn from the model (`rngs`, one stream per row) after the given ones, and the
+/// head of slot `last_v` is returned as it stands after them. This is the conditional of a linkage's own slots given everything the
+/// draw placed before them, which the nested Rao-Blackwell estimator of the linkage states re-draws.
+///
+/// Returns (the values of slots `0 ..= last_v - 1` of every row `[rows, V]`, the circular head's logits at slot `last_v`
+/// `[rows, 4M]`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slot_chain(
+    net: &TreeNet,
+    g: &TreeGlycan,
+    k: usize,
+    cg: &[f32],
+    given: &[f32],
+    rows: usize,
+    first_v: usize,
+    last_v: usize,
+    rngs: &mut [SplitMix64],
+) -> (Vec<f32>, Vec<f32>) {
+    let t = &g.tables;
+    let cfg = &net.cfg;
+    let (dh, mm) = (cfg.slot_dim, cfg.mixtures);
+    let nv = t.n_slots;
+    let consts = &net.consts;
+    let ns = net.slot_blocks.len();
+    let sh = consts.head_dim_slots;
+    let enc = &g.enc;
+    let mut ks = vec![vec![0f32; rows * nv * dh]; ns];
+    let mut vs = vec![vec![0f32; rows * nv * dh]; ns];
+    let mut prev = vec![0f32; rows * dh];
+    let mut values = vec![0f32; rows * nv];
+    let mut scores = vec![0f32; nv + 2];
+    let mut oo = vec![0f32; rows * dh];
+    for v in 0..=last_v {
+        let kind = t.slot_kind[k * nv + v];
+        let sid = &enc.slot_id[(k * nv + v) * dh..(k * nv + v + 1) * dh];
+        let mut x = cg.to_vec();
+        for bi in 0..rows {
+            add_into(&mut x[bi * dh..(bi + 1) * dh], sid);
+            add_into(&mut x[bi * dh..(bi + 1) * dh], &prev[bi * dh..(bi + 1) * dh]);
+        }
+        for (s, blk) in net.slot_blocks.iter().enumerate() {
+            let nq = blk.nq.apply(&x, rows);
+            let q = blk.q.apply(&nq, rows);
+            let kv = blk.kv.apply(&nq, rows);
+            for bi in 0..rows {
+                let at = (bi * nv + v) * dh;
+                ks[s][at..at + dh].copy_from_slice(&kv[bi * 2 * dh..bi * 2 * dh + dh]);
+                vs[s][at..at + dh].copy_from_slice(&kv[bi * 2 * dh + dh..(bi + 1) * 2 * dh]);
+                attend_one(
+                    &q[bi * dh..(bi + 1) * dh],
+                    &ks[s][bi * nv * dh..],
+                    &vs[s][bi * nv * dh..],
+                    dh,
+                    v + 1,
+                    sh,
+                    None,
+                    &mut scores,
+                    &mut oo[bi * dh..(bi + 1) * dh],
+                );
+            }
+            blk.finish(&mut x, &oo, rows);
+        }
+        if kind == KIND_PAD {
+            prev.fill(0.0);
+            continue;
+        }
+        let xn = net.slot_norm.apply(&x, rows);
+        if v == last_v {
+            return (values, net.out_circ.apply(&xn, rows));
+        }
+        let circ = kind == KIND_TORS;
+        let logits = if circ {
+            net.out_circ.apply(&xn, rows)
+        } else {
+            net.out_real.apply(&xn, rows)
+        };
+        let w = logits.len() / rows;
+        let mut chosen = vec![0f32; rows];
+        for bi in 0..rows {
+            let lg = &logits[bi * w..(bi + 1) * w];
+            chosen[bi] = if v < first_v {
+                given[bi * nv + v]
+            } else if circ {
+                draw_circ(lg, mm, consts.kappa_clamp, &mut rngs[bi])
+            } else {
+                draw_real(lg, mm, consts.log_scale_clamp, &mut rngs[bi])
+            };
+            values[bi * nv + v] = chosen[bi];
+        }
+        prev = net.slot_embed(kind, &chosen, sid, rows);
+    }
+    (values, Vec::new())
 }
