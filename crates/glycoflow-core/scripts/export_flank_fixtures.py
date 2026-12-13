@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """Parity fixtures for the flanking-angle table of the Rust tree engine (`glycoflow_core::tree::flank`).
 
+This is the v9 version (GlycoFlow worktree with the old module names). For GlycoFlow-Tree v13 (table format 2, bridge means) use
+`scripts/tree/export_rust_flank.py` of the GlycoFlow `v13-rust` branch, which writes the same files plus `template_bridge`.
+
     PYTHONPATH=<GlycoFlow worktree> CUDA_VISIBLE_DEVICES="" python export_flank_fixtures.py \\
         --checkpoint models/v9_release/ema_step0150000.pt --library model/residue_library.json \\
         --table glycoflow/resources/flank_table_train.pkl --out model/flank_fixtures [--glycoflow <worktree>]
