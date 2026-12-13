@@ -6,7 +6,7 @@
 //! to an overlap the check accepts. The gradient is analytic, and the repelled pairs come from a neighbour list that is
 //! rebuilt before any atom could have moved far enough to make a missing pair matter.
 
-use super::meta::PolishSettings;
+use super::meta::{PolishSettings, ShapeRelax};
 use crate::geometry::P3;
 use crate::quality::vdw_radius;
 use crate::topology::Topology;
@@ -22,6 +22,19 @@ pub struct RelaxPairs {
     /// heavy pairs four or more bonds apart in different residues: the pairs of the "severe clash" count (closer than
     /// 2.2 A), which the relaxation does not use
     pub distant: Vec<(u32, u32)>,
+    /// the extra terms of the shape-preserving relaxation, when the pairs were built for it ([`RelaxPairs::with_shape`])
+    pub shape: Option<ShapePairs>,
+}
+
+/// Pairs and groups of the shape-preserving relaxation (`glycoflow.tree.relax.relax_pairs` with `SHAPE_PRESERVING`).
+#[derive(Clone, Debug)]
+pub struct ShapePairs {
+    /// ring atoms of every ring, as positions in the heavy-atom list
+    pub rings: Vec<Vec<u32>>,
+    /// the repelled pairs of [`RelaxPairs::repel`] (same pairs, same order) with the typed floors of the contact pairs
+    pub repel: Vec<(u32, u32, f32)>,
+    /// donor-involving O / N contact pairs: the pairs of the well
+    pub well: Vec<(u32, u32)>,
 }
 
 impl RelaxPairs {
@@ -67,7 +80,136 @@ impl RelaxPairs {
             local,
             repel,
             distant,
+            shape: None,
         }
+    }
+
+    /// The pairs of the shape-preserving relaxation: typed floors for the contact pairs (heavy atoms of different residues at
+    /// least four bonds and `r.min_sep` glycosidic linkages apart: C..C, C..polar, donor-donor, donor-acceptor, acceptor-acceptor),
+    /// the well pairs (the donor-involving O / N pairs among them) and the rings. `relax_pairs` of `glycoflow/tree/relax.py`.
+    pub fn with_shape(
+        mut self,
+        topology: &Topology,
+        res_ids: &[i64],
+        elements: &[String],
+        bonds: &[[usize; 2]],
+        heavy: &[usize],
+        r: &ShapeRelax,
+    ) -> Self {
+        let n = topology.n_atoms;
+        let nh = heavy.len();
+        let mut has_h = vec![false; n];
+        for &[a, b] in bonds {
+            if elements[a] == "H" {
+                has_h[b] = true;
+            }
+            if elements[b] == "H" {
+                has_h[a] = true;
+            }
+        }
+        let el = |i: usize| elements[heavy[i]].as_str();
+        let donor: Vec<bool> = (0..nh)
+            .map(|i| matches!(el(i), "O" | "N") && has_h[heavy[i]])
+            .collect();
+        let polar: Vec<bool> = (0..nh).map(|i| matches!(el(i), "O" | "N")).collect();
+        let is_c: Vec<bool> = (0..nh).map(|i| el(i) == "C").collect();
+        let sep = residue_separation(res_ids, bonds);
+        let floors = r.floors();
+        let mut repel = self.repel.clone();
+        let mut well = Vec::new();
+        // the repel list is in (i, j) row-major order: walk both together
+        let mut k = 0usize;
+        for i in 0..nh {
+            for j in i + 1..nh {
+                let (hi, hj) = (heavy[i], heavy[j]);
+                let td = topology.topo_dist[hi * n + hj];
+                // (a pair is in `repel` when td >= repel_bonds, which every contact pair (td >= 4) satisfies for the usual setting)
+                let in_repel = k < repel.len() && repel[k].0 as usize == i && repel[k].1 as usize == j;
+                if !in_repel {
+                    continue;
+                }
+                let idx = k;
+                k += 1;
+                if td < 4 || res_ids[hi] == res_ids[hj] || sep(res_ids[hi], res_ids[hj]) < r.min_sep
+                {
+                    continue;
+                }
+                // class: CC, CP, DD, DA, AA or other
+                let (cls, in_well) = if is_c[i] && is_c[j] {
+                    (Some(0), false)
+                } else if (is_c[i] && polar[j]) || (polar[i] && is_c[j]) {
+                    (Some(1), false)
+                } else if polar[i] && polar[j] {
+                    match donor[i] as u8 + donor[j] as u8 {
+                        2 => (Some(2), true),
+                        1 => (Some(3), true),
+                        _ => (Some(4), false),
+                    }
+                } else {
+                    (None, false)
+                };
+                if let Some(c) = cls {
+                    if let Some(f) = floors[c] {
+                        repel[idx].2 = f;
+                    }
+                }
+                if in_well && r.well > 0.0 {
+                    well.push((i as u32, j as u32));
+                }
+            }
+        }
+        let col: std::collections::HashMap<usize, u32> = heavy
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| (a, i as u32))
+            .collect();
+        let rings: Vec<Vec<u32>> = topology
+            .rings
+            .iter()
+            .filter(|rg| rg.atoms.iter().all(|a| col.contains_key(a)))
+            .map(|rg| rg.atoms.iter().map(|a| col[a]).collect())
+            .collect();
+        self.shape = Some(ShapePairs { rings, repel, well });
+        self
+    }
+}
+
+/// Glycosidic linkages along the residue graph between two residues (0 for the same residue); `usize::MAX` for residues the graph
+/// does not connect (`relax._residue_separation`). Returns a lookup by residue id.
+fn residue_separation(res_ids: &[i64], bonds: &[[usize; 2]]) -> impl Fn(i64, i64) -> usize {
+    let mut ids: Vec<i64> = res_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let pos = |r: i64| ids.binary_search(&r).unwrap();
+    let nr = ids.len();
+    let mut adj: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); nr];
+    for &[a, b] in bonds {
+        let (ra, rb) = (pos(res_ids[a]), pos(res_ids[b]));
+        if ra != rb {
+            adj[ra].insert(rb);
+            adj[rb].insert(ra);
+        }
+    }
+    let mut sep = vec![usize::MAX; nr * nr];
+    for s in 0..nr {
+        sep[s * nr + s] = 0;
+        let mut frontier = vec![s];
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for &u in &frontier {
+                for &v in &adj[u] {
+                    if sep[s * nr + v] == usize::MAX {
+                        sep[s * nr + v] = sep[s * nr + u] + 1;
+                        next.push(v);
+                    }
+                }
+            }
+            frontier = next;
+        }
+    }
+    move |a: i64, b: i64| {
+        let (i, j) = (ids.binary_search(&a).unwrap(), ids.binary_search(&b).unwrap());
+        sep[i * nr + j]
     }
 }
 
@@ -102,12 +244,122 @@ pub fn rest_lengths(p: &RelaxPairs, x: &[P3]) -> Vec<f32> {
         .collect()
 }
 
+/// The terms of the shape-preserving relaxation beyond the legacy objective, with the settings.
+struct Shape<'a> {
+    pairs: &'a ShapePairs,
+    cfg: &'a ShapeRelax,
+}
+
 /// Relax one conformer's heavy atoms in place with `steps` Adam steps; the distances of the input are the restraints'
 /// rest lengths. Returns the number of neighbour-list builds.
 pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> usize {
+    relax_with(p, x, steps, s.lr, s.w_rep, &p.repel, None)
+}
+
+/// The shape-preserving relaxation of v13 (`glycoflow.tree.relax.relax` with `SHAPE_PRESERVING`): the objective of [`relax`] with
+/// the typed contact floors in place of the van der Waals floors, an elastic restraint on every ring-centroid distance below
+/// `cent_max` towards its value in the input, and the donor-acceptor well. `steps == 0` uses the setting's. The pairs must come
+/// from [`RelaxPairs::with_shape`].
+pub fn relax_shape(
+    p: &RelaxPairs,
+    x: &mut [P3],
+    steps: usize,
+    r: &ShapeRelax,
+) -> usize {
+    let sp = p
+        .shape
+        .as_ref()
+        .expect("relax_shape: the pairs were not built with RelaxPairs::with_shape");
+    let steps = if steps == 0 { r.steps } else { steps };
+    relax_with(
+        p,
+        x,
+        steps,
+        r.lr,
+        r.w_rep,
+        &sp.repel,
+        Some(Shape { pairs: sp, cfg: r }),
+    )
+}
+
+/// Objective of the shape-preserving relaxation at `y` against the input `x0` (rest lengths and ring-centroid distances).
+pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> f32 {
+    let sp = p.shape.as_ref().expect("pairs without the shape terms");
+    let d_ref = rest_lengths(p, x0);
+    let mut e = 0f32;
+    for (&(i, j, w), &d0) in p.local.iter().zip(&d_ref) {
+        let d = dist(y[i as usize], y[j as usize]);
+        e += w * (d - d0) * (d - d0);
+    }
+    let mut rep = 0f32;
+    for &(i, j, floor) in &sp.repel {
+        let f = dist(y[i as usize], y[j as usize]);
+        if f < floor {
+            rep += (floor - f) * (floor - f);
+        }
+    }
+    e += r.w_rep * rep;
+    let cen = |z: &[P3], ring: &[u32]| -> [f32; 3] {
+        let mut c = [0f32; 3];
+        for &a in ring {
+            for k in 0..3 {
+                c[k] += z[a as usize][k];
+            }
+        }
+        let n = ring.len() as f32;
+        [c[0] / n, c[1] / n, c[2] / n]
+    };
+    let c0: Vec<[f32; 3]> = sp.rings.iter().map(|g| cen(x0, g)).collect();
+    let cy: Vec<[f32; 3]> = sp.rings.iter().map(|g| cen(y, g)).collect();
+    for i in 0..sp.rings.len() {
+        for j in i + 1..sp.rings.len() {
+            let dc0 = dist(c0[i], c0[j]);
+            if dc0 < r.cent_max {
+                let dc = dist(cy[i], cy[j]);
+                e += r.w_cent * (dc - dc0) * (dc - dc0);
+            }
+        }
+    }
+    for &(i, j) in &sp.well {
+        let u = (dist(y[i as usize], y[j as usize]) - r.well_centre) / r.well_width;
+        e -= r.well * (-0.5 * u * u).exp();
+    }
+    e
+}
+
+/// Distance beyond which a well pair contributes nothing that survives Adam's epsilon (the well is a Gaussian of width 0.25 A
+/// about 2.85 A: its value at 6 A is `exp(-79)`).
+const WELL_CUTOFF: f32 = 6.0;
+
+fn relax_with(
+    p: &RelaxPairs,
+    x: &mut [P3],
+    steps: usize,
+    lr: f32,
+    w_rep: f32,
+    repel: &[(u32, u32, f32)],
+    shape: Option<Shape<'_>>,
+) -> usize {
     let n = p.n_heavy;
     assert_eq!(x.len(), n);
     let d_ref = rest_lengths(p, x);
+    // ring-centroid restraints: the pairs of rings whose centroids are closer than `cent_max` in the input, with that distance
+    let cent: Vec<(usize, usize, f32)> = match &shape {
+        Some(sh) if sh.cfg.w_cent > 0.0 && sh.pairs.rings.len() >= 2 => {
+            let c0: Vec<[f32; 3]> = sh.pairs.rings.iter().map(|g| centroid(x, g)).collect();
+            let mut v = Vec::new();
+            for i in 0..c0.len() {
+                for j in i + 1..c0.len() {
+                    let d = dist(c0[i], c0[j]);
+                    if d < sh.cfg.cent_max {
+                        v.push((i, j, d));
+                    }
+                }
+            }
+            v
+        }
+        _ => Vec::new(),
+    };
     let (b1, b2, eps) = (0.9f64, 0.999f64, 1e-8f32);
     // a pair outside the list at a build is at least `skin` beyond its floor; no atom has moved by half of that since
     let skin = 1.5f32;
@@ -115,6 +367,7 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
     let mut v = vec![[0f32; 3]; n];
     let mut grad = vec![[0f32; 3]; n];
     let mut list: Vec<(u32, u32, f32)> = Vec::new();
+    let mut well_list: Vec<(u32, u32)> = Vec::new();
     let mut built_at = x.to_vec();
     let mut builds = 0;
     let mut stale = true;
@@ -129,11 +382,17 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
         if stale {
             list.clear();
             list.extend(
-                p.repel
+                repel
                     .iter()
                     .copied()
                     .filter(|&(i, j, floor)| dist(x[i as usize], x[j as usize]) < floor + skin),
             );
+            if let Some(sh) = &shape {
+                well_list.clear();
+                well_list.extend(sh.pairs.well.iter().copied().filter(|&(i, j)| {
+                    dist(x[i as usize], x[j as usize]) < WELL_CUTOFF + skin
+                }));
+            }
             built_at.copy_from_slice(x);
             builds += 1;
             stale = false;
@@ -158,17 +417,54 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
             let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
             let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
             if d < floor && d > 0.0 {
-                let c = -2.0 * s.w_rep * (floor - d) / d;
+                let c = -2.0 * w_rep * (floor - d) / d;
                 for k in 0..3 {
                     grad[i][k] += c * diff[k];
                     grad[j][k] -= c * diff[k];
                 }
             }
         }
+        if let Some(sh) = &shape {
+            // ring centroids: E = w_cent * sum (|c_i - c_j| - d0)^2, each centroid the mean of its ring's atoms
+            if !cent.is_empty() {
+                let c: Vec<[f32; 3]> = sh.pairs.rings.iter().map(|g| centroid(x, g)).collect();
+                for &(i, j, d0) in &cent {
+                    let diff = [c[i][0] - c[j][0], c[i][1] - c[j][1], c[i][2] - c[j][2]];
+                    let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+                    if d > 0.0 {
+                        let f = 2.0 * sh.cfg.w_cent * (d - d0) / d;
+                        for (ring, sign) in [(&sh.pairs.rings[i], 1.0f32), (&sh.pairs.rings[j], -1.0)] {
+                            let share = sign * f / ring.len() as f32;
+                            for &a in ring {
+                                for k in 0..3 {
+                                    grad[a as usize][k] += share * diff[k];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // the well: E = -depth * exp(-0.5 ((r - centre) / width)^2)
+            if sh.cfg.well > 0.0 {
+                for &(i, j) in &well_list {
+                    let (i, j) = (i as usize, j as usize);
+                    let diff = [x[i][0] - x[j][0], x[i][1] - x[j][1], x[i][2] - x[j][2]];
+                    let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+                    if d > 0.0 {
+                        let u = (d - sh.cfg.well_centre) / sh.cfg.well_width;
+                        let c = sh.cfg.well * (-0.5 * u * u).exp() * u / sh.cfg.well_width / d;
+                        for k in 0..3 {
+                            grad[i][k] += c * diff[k];
+                            grad[j][k] -= c * diff[k];
+                        }
+                    }
+                }
+            }
+        }
         // torch.optim.Adam (lr, betas (0.9, 0.999), eps 1e-8, no weight decay)
         let bc1 = 1.0 - b1.powi(t as i32);
         let bc2 = 1.0 - b2.powi(t as i32);
-        let step_size = (s.lr as f64 / bc1) as f32;
+        let step_size = (lr as f64 / bc1) as f32;
         let bc2_sqrt = bc2.sqrt() as f32;
         for a in 0..n {
             for k in 0..3 {
@@ -181,4 +477,15 @@ pub fn relax(p: &RelaxPairs, x: &mut [P3], steps: usize, s: &PolishSettings) -> 
         }
     }
     builds
+}
+
+fn centroid(x: &[P3], ring: &[u32]) -> [f32; 3] {
+    let mut c = [0f32; 3];
+    for &a in ring {
+        for k in 0..3 {
+            c[k] += x[a as usize][k];
+        }
+    }
+    let n = ring.len() as f32;
+    [c[0] / n, c[1] / n, c[2] / n]
 }

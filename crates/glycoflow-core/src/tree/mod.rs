@@ -23,6 +23,7 @@
 pub mod draw;
 pub mod flank;
 pub mod geom;
+mod graph;
 pub mod hydrogens;
 pub mod meta;
 mod net;
@@ -37,7 +38,7 @@ use crate::geometry::P3;
 use crate::topology::Glycan;
 
 pub use flank::{FlankInfo, FlankPlan, FlankTable, LinkReport, FLANK_TABLE_FILE};
-pub use meta::{TreeConfig, TreeConstants, TreeMeta};
+pub use meta::{ShapeRelax, TreeConfig, TreeConstants, TreeMeta};
 pub use net::Encoded;
 pub use place::Record;
 pub use tables::{TreeTables, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS};
@@ -52,6 +53,20 @@ const MAX_CHUNK: usize = 128;
 const MIN_CHUNK: usize = 8;
 /// Memory the keys and values of the placed sugars may take per batch (bytes).
 const CACHE_BUDGET: usize = 64 << 20;
+
+/// Which relaxation the conformers go through (when [`TreeOptions::polish`] is on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RelaxMode {
+    /// the shape-preserving relaxation if the model directory has one (v13: `glycoflow.json` has a `relax` block), else the
+    /// legacy one
+    #[default]
+    Auto,
+    /// restraints on the local distances and a van der Waals floor (`tree_deploy.polish`, 300 steps): the relaxation of the
+    /// v9 release
+    Legacy,
+    /// the v13 shape-preserving relaxation (`glycoflow.tree.relax` `SHAPE_PRESERVING`, 600 steps); needs the model's `relax` block
+    Shape,
+}
 
 /// What to return and which slice of the ensemble.
 #[derive(Clone, Debug)]
@@ -146,6 +161,7 @@ pub struct TreeModel {
     net: TreeNet,
     meta: TreeMeta,
     flank: Option<FlankTable>,
+    relax_mode: RelaxMode,
 }
 
 impl TreeModel {
@@ -157,7 +173,55 @@ impl TreeModel {
             net,
             meta,
             flank: None,
+            relax_mode: RelaxMode::Auto,
         })
+    }
+
+    /// Choose the relaxation of the conformers (default [`RelaxMode::Auto`]). [`RelaxMode::Shape`] fails for a model without the
+    /// shape-preserving settings.
+    pub fn set_relaxation(&mut self, mode: RelaxMode) -> Result<()> {
+        if mode == RelaxMode::Shape && self.meta.relax.is_none() {
+            return Err(Error::Invalid(
+                "this model has no shape-preserving relaxation (glycoflow.json has no \"relax\" block); export it with the v13 exporter".into(),
+            ));
+        }
+        self.relax_mode = mode;
+        Ok(())
+    }
+
+    /// The shape-preserving settings if `mode` (resolved: `Auto` is `Shape` when the model has the block) is the shape-preserving
+    /// relaxation, else `None` (legacy).
+    fn shape_of(&self, mode: RelaxMode) -> Option<&ShapeRelax> {
+        match mode {
+            RelaxMode::Legacy => None,
+            _ => self.meta.relax.as_ref(),
+        }
+    }
+
+    /// The shape-preserving settings if the model's relaxation is the shape-preserving one, else `None` (legacy).
+    pub fn shape_relaxation(&self) -> Option<&ShapeRelax> {
+        self.shape_of(self.relax_mode)
+    }
+
+    /// Steps of the relaxation `mode` selects when none are requested: the model's setting.
+    fn relax_steps_as(&self, requested: usize, mode: RelaxMode) -> usize {
+        if requested != 0 {
+            requested
+        } else {
+            self.shape_of(mode)
+                .map_or(self.meta.polish.steps, |r| r.steps)
+        }
+    }
+
+    fn relax_conformer(&self, g: &TreeGlycan, h: &mut [P3], steps: usize, mode: RelaxMode) {
+        match self.shape_of(mode) {
+            Some(r) => {
+                relax::relax_shape(&g.pairs, h, steps, r);
+            }
+            None => {
+                relax::relax(&g.pairs, h, steps, &self.meta.polish);
+            }
+        }
     }
 
     /// [`TreeModel::load`] with the text of the model directory's `flank_table.json` (`None`: no table, the plain template,
@@ -190,6 +254,12 @@ impl TreeModel {
             "kind": "tree",
             "parameters": self.n_parameters(),
             "flank_table": self.flank.as_ref().map(|t| t.info()),
+            "atom_graph": self.meta.config.atom_graph,
+            "residue_tokens": self.meta.config.use_res_tokens,
+            "relaxation": match self.shape_relaxation() {
+                Some(r) => serde_json::json!({"kind": "shape-preserving", "name": r.name, "steps": r.steps}),
+                None => serde_json::json!({"kind": "legacy", "steps": self.meta.polish.steps}),
+            },
         })
     }
 
@@ -213,7 +283,8 @@ impl TreeModel {
     pub fn prepare_with(&self, built: &BuiltGlycan, use_flank: bool) -> Result<TreeGlycan> {
         let glycan = Glycan::from_builds(std::slice::from_ref(built))?;
         let vocab = &self.meta.vocab;
-        let tables = TreeTables::new(&glycan, vocab)?;
+        let tables =
+            TreeTables::with_chiral_volume(&glycan, vocab, self.meta.constants.chiral_min_volume)?;
         let tokens = glycan.tokens(vocab);
         let mut template = glycan.templates[0].clone();
         let flank = match (&self.flank, use_flank) {
@@ -234,18 +305,7 @@ impl TreeModel {
             _ => None,
         };
         let t = &tables;
-        let enc = self.net.encode(
-            &tokens,
-            &t.sug,
-            &t.depth,
-            &t.nchild,
-            &t.link_tok,
-            &t.sdist,
-            &t.rel,
-            &t.slot_type,
-            &t.slot_tok,
-            t.n_slots,
-        );
+        let enc = self.net.encode(&tokens, t);
         let ds = self.meta.config.dim;
         let q0 = {
             let n = self.net.query_in_ln.apply(&enc.s, t.n_sugars);
@@ -256,13 +316,23 @@ impl TreeModel {
         let heavy: Vec<usize> = (0..glycan.n_atoms())
             .filter(|&a| glycan.elements[a] != "H")
             .collect();
-        let pairs = relax::RelaxPairs::new(
+        let mut pairs = relax::RelaxPairs::new(
             &glycan.topology,
             &glycan.res_ids,
             &glycan.elements,
             &heavy,
             &self.meta.polish,
         );
+        if let Some(r) = &self.meta.relax {
+            pairs = pairs.with_shape(
+                &glycan.topology,
+                &glycan.res_ids,
+                &glycan.elements,
+                &glycan.bonds,
+                &heavy,
+                r,
+            );
+        }
         let h_frames = hydrogens::hydrogen_frames(&glycan.elements, &glycan.bonds);
         Ok(TreeGlycan {
             glycan,
@@ -389,18 +459,14 @@ impl TreeModel {
             None,
             Some(&mut xs),
         );
-        let steps = if opts.polish_steps == 0 {
-            self.meta.polish.steps
-        } else {
-            opts.polish_steps
-        };
+        let steps = self.relax_steps_as(opts.polish_steps, self.relax_mode);
         (0..m)
             .map(|i| {
                 let x = &xs[i * n..(i + 1) * n];
                 let mut y: Vec<P3> = x.to_vec();
                 if opts.polish {
                     let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
-                    relax::relax(&g.pairs, &mut h, steps, &self.meta.polish);
+                    self.relax_conformer(g, &mut h, steps, self.relax_mode);
                     for (k, &a) in g.heavy.iter().enumerate() {
                         y[a] = h[k];
                     }
@@ -484,10 +550,16 @@ impl TreeModel {
         geom::geo_features(&g.tables, &self.meta.constants, x)
     }
 
-    /// Relax the heavy atoms of one conformer in place (`x` holds every atom).
+    /// Relax the heavy atoms of one conformer in place (`x` holds every atom) with the model's relaxation ([`RelaxMode`]);
+    /// `steps == 0` uses the model's setting.
     pub fn relax(&self, g: &TreeGlycan, x: &mut [P3], steps: usize) {
+        self.relax_as(g, x, steps, self.relax_mode);
+    }
+
+    /// [`TreeModel::relax`] with a chosen relaxation (the parity tests of the legacy and the shape-preserving one share a model).
+    pub fn relax_as(&self, g: &TreeGlycan, x: &mut [P3], steps: usize, mode: RelaxMode) {
         let mut h: Vec<P3> = g.heavy.iter().map(|&a| x[a]).collect();
-        relax::relax(&g.pairs, &mut h, steps, &self.meta.polish);
+        self.relax_conformer(g, &mut h, self.relax_steps_as(steps, mode), mode);
         for (k, &a) in g.heavy.iter().enumerate() {
             x[a] = h[k];
         }

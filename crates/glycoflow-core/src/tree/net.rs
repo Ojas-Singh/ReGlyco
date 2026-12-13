@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 
 use super::geom::linspace;
+use super::graph::AtomGraph;
 use super::meta::{TreeConfig, TreeConstants};
+use super::tables::TreeTables;
 use super::nn::{attend_one, gelu, norm_rows, sigmoid, silu, Lin, Ln};
 use crate::error::{Error, Result};
 
@@ -250,7 +252,12 @@ pub(crate) struct TreeNet {
     pub cfg: TreeConfig,
     pub consts: TreeConstants,
     // topology encoder
+    /// the atom-token columns the sugar token pools (element, name, residue, link code, ring flag; v13 without residue tokens:
+    /// element, name, ring flag) and their embeddings
+    tok_cols: Vec<usize>,
     emb_atom: Vec<Vec<f32>>,
+    /// v13: the atom graph and its three readouts (sugar, glycosidic link, slot atoms)
+    graph: Option<GraphParts>,
     s_in0: Lin,
     s_in2: Lin,
     emb_depth: Vec<f32>,
@@ -295,6 +302,14 @@ pub(crate) struct TreeNet {
     pub n_params: usize,
 }
 
+struct GraphParts {
+    net: AtomGraph,
+    /// `graph_sugar` [dg -> ds], `graph_link` [2 dg -> ds], `graph_slot` [dg -> 4 dh]
+    sugar: Lin,
+    link: Lin,
+    slot: Lin,
+}
+
 /// Output of the topology encoder: sugar tokens, pair track and slot identities of one glycan.
 pub struct Encoded {
     /// [R, dim]
@@ -303,6 +318,8 @@ pub struct Encoded {
     pub z: Vec<f32>,
     /// [R, V, slot_dim]
     pub slot_id: Vec<f32>,
+    /// v13: the atom states of the atom graph [N, graph_dim] (empty for a model without a graph)
+    pub atom_states: Vec<f32>,
 }
 
 impl TreeNet {
@@ -346,11 +363,27 @@ impl TreeNet {
             cfg.n_link_codes,
             3,
         ];
-        let emb_atom = sizes
+        let tok_cols: Vec<usize> = if cfg.use_res_tokens {
+            vec![0, 1, 2, 3, 4]
+        } else {
+            vec![0, 1, 4]
+        };
+        let emb_atom = tok_cols
             .iter()
             .enumerate()
-            .map(|(i, &n)| w.embedding(&format!("emb_atom.{i}"), n, ds))
+            .map(|(i, &c)| w.embedding(&format!("emb_atom.{i}"), sizes[c], ds))
             .collect::<Result<Vec<_>>>()?;
+        let graph = if cfg.atom_graph {
+            let dg = cfg.graph_dim;
+            Some(GraphParts {
+                net: AtomGraph::load(&mut w, cfg)?,
+                sugar: w.linear("graph_sugar", dg, ds)?,
+                link: w.linear("graph_link", 2 * dg, ds)?,
+                slot: w.linear("graph_slot", dg, 4 * dh)?,
+            })
+        } else {
+            None
+        };
         let emb_link = (0..2)
             .map(|i| w.embedding(&format!("emb_link.{i}"), cfg.n_atom_names, ds))
             .collect::<Result<Vec<_>>>()?;
@@ -400,7 +433,9 @@ impl TreeNet {
             bos_v: Vec::new(),
             rbf_dist_centers: linspace(consts.rbf_dist.max, consts.rbf_dist.bins),
             rbf_dmin_centers: linspace(consts.rbf_dmin.max, consts.rbf_dmin.bins),
+            tok_cols,
             emb_atom,
+            graph,
             emb_link,
             emb_tok,
             encoder,
@@ -427,22 +462,14 @@ impl TreeNet {
         self.n_params
     }
 
-    /// The topology encoder (`TreeNet.encode` for one glycan; the result is shared by every conformer).
-    pub fn encode(
-        &self,
-        tokens: &[[u32; 5]],
-        sug: &[usize],
-        depth: &[usize],
-        nchild: &[usize],
-        link_tok: &[[u32; 2]],
-        sdist: &[u32],
-        rel: &[u32],
-        slot_type: &[u32],
-        slot_tok: &[[u32; 4]],
-        nv: usize,
-    ) -> Encoded {
+    /// The topology encoder (`TreeNet.encode` for one glycan; the result is shared by every conformer). `tokens` are the atom
+    /// tokens of the glycan and `t` its tables.
+    pub fn encode(&self, tokens: &[[u32; 5]], t: &TreeTables) -> Encoded {
         let cfg = &self.cfg;
         let (ds, dz, dh) = (cfg.dim, cfg.pair_dim, cfg.slot_dim);
+        let (sug, depth, nchild) = (&t.sug, &t.depth, &t.nchild);
+        let (link_tok, sdist, rel) = (&t.link_tok, &t.sdist, &t.rel);
+        let (slot_type, slot_tok, nv) = (&t.slot_type, &t.slot_tok, t.n_slots);
         let r = depth.len();
         // sugar token: mean of its atoms' embeddings, then a small MLP and the tree features
         let mut count = vec![0usize; r];
@@ -452,8 +479,8 @@ impl TreeNet {
         let mut pooled = vec![0f32; r * ds];
         for (n, tok) in tokens.iter().enumerate() {
             let mut a = vec![0f32; ds];
-            for (i, emb) in self.emb_atom.iter().enumerate() {
-                let row = &emb[tok[i] as usize * ds..(tok[i] as usize + 1) * ds];
+            for (emb, &c) in self.emb_atom.iter().zip(&self.tok_cols) {
+                let row = &emb[tok[c] as usize * ds..(tok[c] as usize + 1) * ds];
                 for (x, y) in a.iter_mut().zip(row) {
                     *x += y;
                 }
@@ -478,6 +505,32 @@ impl TreeNet {
                     + self.emb_link[1][link_tok[i][1] as usize * ds + k];
             }
         }
+        // v13: the atom states of the glycan feed the sugar token (the mean over the sugar's atoms), the two atoms of its bond to
+        // the parent, and (below) the atoms of every slot
+        let mut slot_extra: Option<Vec<f32>> = None;
+        let mut atom_states: Vec<f32> = Vec::new();
+        if let Some(gp) = &self.graph {
+            let dg = cfg.graph_dim;
+            let hg = gp.net.forward(tokens, &t.chir, &t.adj, sug);
+            self.add_graph_sugar_link(gp, &hg, t, &mut s);
+            let pos = gp.slot.apply(&hg, tokens.len()); // [N, 4 dh] = [N, 4, dh]
+            let mut extra = vec![0f32; r * nv * dh];
+            for i in 0..r * nv {
+                let row = &mut extra[i * dh..(i + 1) * dh];
+                for p in 0..4 {
+                    if t.slot_atom_ok[i][p] {
+                        let a = t.slot_atom[i][p];
+                        let src = &pos[a * 4 * dh + p * dh..a * 4 * dh + (p + 1) * dh];
+                        for (o, v) in row.iter_mut().zip(src) {
+                            *o += v;
+                        }
+                    }
+                }
+            }
+            debug_assert_eq!(hg.len(), tokens.len() * dg);
+            slot_extra = Some(extra);
+            atom_states = hg;
+        }
         let mut z = vec![0f32; r * r * dz];
         for p in 0..r * r {
             let (a, b) = (sdist[p] as usize, rel[p] as usize);
@@ -499,8 +552,56 @@ impl TreeNet {
                     *x += y;
                 }
             }
+            if let Some(extra) = &slot_extra {
+                for (x, y) in row.iter_mut().zip(&extra[i * dh..(i + 1) * dh]) {
+                    *x += y;
+                }
+            }
         }
-        Encoded { s, z, slot_id }
+        Encoded {
+            s,
+            z,
+            slot_id,
+            atom_states,
+        }
+    }
+}
+
+impl TreeNet {
+    /// `s += graph_sugar(mean of the sugar's atom states) + graph_link([state of the parent-side atom, state of the child-side atom])`
+    /// (the link term is zero for the root).
+    fn add_graph_sugar_link(&self, gp: &GraphParts, hg: &[f32], t: &TreeTables, s: &mut [f32]) {
+        let (ds, dg) = (self.cfg.dim, self.cfg.graph_dim);
+        let r = t.n_sugars;
+        let mut count = vec![0usize; r];
+        for &g in &t.sug {
+            count[g] += 1;
+        }
+        let mut pooled = vec![0f32; r * dg];
+        for (a, &g) in t.sug.iter().enumerate() {
+            let w = 1.0 / count[g].max(1) as f32;
+            for (p, x) in pooled[g * dg..(g + 1) * dg]
+                .iter_mut()
+                .zip(&hg[a * dg..(a + 1) * dg])
+            {
+                *p += w * x;
+            }
+        }
+        let gs = gp.sugar.apply(&pooled, r);
+        let mut hl = vec![0f32; r * 2 * dg];
+        for g in 0..r {
+            let [pa, ca] = t.link_atom[g];
+            hl[g * 2 * dg..g * 2 * dg + dg].copy_from_slice(&hg[pa * dg..(pa + 1) * dg]);
+            hl[g * 2 * dg + dg..(g + 1) * 2 * dg].copy_from_slice(&hg[ca * dg..(ca + 1) * dg]);
+        }
+        let gl = gp.link.apply(&hl, r);
+        for g in 0..r {
+            let linked = t.depth[g] > 0;
+            for k in 0..ds {
+                let link = if linked { gl[g * ds + k] } else { 0.0 };
+                s[g * ds + k] = (s[g * ds + k] + gs[g * ds + k]) + link;
+            }
+        }
     }
 }
 

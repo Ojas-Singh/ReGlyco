@@ -19,25 +19,26 @@ use glycoflow_core::quality::Checker;
 use glycoflow_core::tree::{
     hydrogens::{hydrogen_frames, place_hydrogens},
     relax::{relax, relax_energy, rest_lengths, RelaxPairs},
-    TreeModel, TreeOptions, KIND_ANGLE, KIND_PUCK, KIND_TORS,
+    RelaxMode, TreeModel, TreeOptions, KIND_ANGLE, KIND_PUCK, KIND_TORS,
 };
 use glycoflow_core::ResidueLibrary;
 use safetensors::{Dtype, SafeTensors};
 
 const IGNORE: &str =
     "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)";
-const CASES: [&str; 10] = [
-    "lacnac",
-    "core_man3",
-    "sialyl_biantennary",
-    "araf4",
-    "sulfated",
-    "sulfated_3s",
-    "gag_cs",
-    "gag_hep",
-    "gal16",
-    "man8",
-];
+/// The glycans of the fixture directory (the exporter's cases: ten for the v9 release, more for v13), sorted.
+fn cases() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir().join("fixtures"))
+        .expect("the fixtures directory")
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            (p.extension()? == "safetensors").then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    v.sort();
+    assert!(!v.is_empty(), "no fixtures");
+    v
+}
 
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var("GLYCOFLOW_TREE_DIR").expect(IGNORE))
@@ -118,7 +119,11 @@ fn model() -> &'static TreeModel {
     M.get_or_init(|| {
         let w = std::fs::read(dir().join("glycoflow.safetensors")).expect("glycoflow.safetensors");
         let m = std::fs::read_to_string(dir().join("glycoflow.json")).expect("glycoflow.json");
-        TreeModel::load(&w, &m).unwrap()
+        let mut model = TreeModel::load(&w, &m).unwrap();
+        // the tests of this file compare the relaxation of the v9 release (`deploy.polish`); the shape-preserving relaxation of
+        // v13 has its own tests (`tree_v13_parity.rs`)
+        model.set_relaxation(RelaxMode::Legacy).unwrap();
+        model
     })
 }
 
@@ -165,8 +170,8 @@ fn order_of(rank: &[usize]) -> Vec<usize> {
 #[ignore = "needs GLYCOFLOW_TREE_DIR (the output of scripts/export_tree_rust.py --fixtures)"]
 fn tables_match_python() {
     let m = model();
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let t = &g.tables;
         let (r, v, n) = (t.n_sugars, t.n_slots, t.n_atoms);
@@ -269,6 +274,22 @@ fn tables_match_python() {
             fx.u8("topo"),
             "{name}: topological distances"
         );
+        // v13: the tables of the atom graph
+        if fx.arrays.contains_key("t_chir") {
+            eq("chir", t.chir.iter().map(|&v| v as i64).collect(), "t_chir");
+            eq(
+                "link_atom",
+                t.link_atom.iter().flatten().map(|&v| v as i64).collect(),
+                "t_link_atom",
+            );
+            eq(
+                "slot_atom",
+                t.slot_atom.iter().flatten().map(|&v| v as i64).collect(),
+                "t_slot_atom",
+            );
+            let ok: Vec<u8> = t.slot_atom_ok.iter().flatten().map(|&v| v as u8).collect();
+            assert_eq!(ok, fx.u8("t_slot_atom_ok"), "{name}: slot_atom_ok");
+        }
         println!(
             "{name:20} {n:4} atoms {r:3} sugars {v:2} slots {:3} torsions: tables equal",
             t.htors.len()
@@ -281,8 +302,8 @@ fn tables_match_python() {
 fn encoder_matches_python() {
     let m = model();
     let mut worst = (0f32, 0f32, 0f32);
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let es = max_abs(&g.enc.s, &fx.f32("enc_s"));
         let ez = max_abs(&g.enc.z, &fx.f32("enc_z"));
@@ -292,8 +313,14 @@ fn encoder_matches_python() {
             .iter()
             .chain(fx.f32("enc_z").iter())
             .fold(0f32, |a, x| a.max(x.abs()));
-        println!("{name:20} encoder max |ds| {es:.2e} |dz| {ez:.2e} |d slot_id| {ei:.2e} (max |value| {scale:.1})");
-        worst = (worst.0.max(es), worst.1.max(ez), worst.2.max(ei));
+        let eh = if fx.arrays.contains_key("enc_hg") {
+            assert_eq!(g.enc.atom_states.len(), fx.f32("enc_hg").len(), "{name}: atom states");
+            max_abs(&g.enc.atom_states, &fx.f32("enc_hg"))
+        } else {
+            0.0
+        };
+        println!("{name:20} encoder max |ds| {es:.2e} |dz| {ez:.2e} |d slot_id| {ei:.2e} |d atom states| {eh:.2e} (max |value| {scale:.1})");
+        worst = (worst.0.max(es), worst.1.max(ez), worst.2.max(ei.max(eh)));
     }
     assert!(
         worst.0 < 1e-4 && worst.1 < 1e-4 && worst.2 < 1e-4,
@@ -306,8 +333,8 @@ fn encoder_matches_python() {
 fn geometry_matches_python() {
     let m = model();
     let mut worst = (0f32, 0f32, 0f32, 0f32);
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let t = &g.tables;
         let (r, v, n) = (t.n_sugars, t.n_slots, t.n_atoms);
@@ -403,8 +430,8 @@ fn teacher_forced_matches_python() {
     let m = model();
     let mm = m.meta().config.mixtures;
     let mut worst = 0f32;
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let (x, vals) = (fx.p3("tf_x"), fx.f32("tf_vals"));
         for tag in ["bfs", "rand"] {
@@ -423,7 +450,11 @@ fn teacher_forced_matches_python() {
             worst = worst.max(ec).max(er);
         }
     }
-    assert!(worst < 1e-4, "teacher-forced max error {worst}");
+    assert!(
+        worst < logit_tol(m),
+        "teacher-forced max error {worst} (bound {})",
+        logit_tol(m)
+    );
 }
 
 #[test]
@@ -432,8 +463,8 @@ fn replay_matches_python() {
     let m = model();
     let mm = m.meta().config.mixtures;
     let (mut worst, mut worst_x) = (0f32, 0f32);
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let t = &g.tables;
         let order = order_of(&fx.usizes("rp_rank"));
@@ -445,8 +476,23 @@ fn replay_matches_python() {
         worst = worst.max(ec).max(er);
         worst_x = worst_x.max(ex);
     }
-    assert!(worst < 1e-4, "replay max logit error {worst}");
+    assert!(
+        worst < logit_tol(m),
+        "replay max logit error {worst} (bound {})",
+        logit_tol(m)
+    );
     assert!(worst_x < 1e-3, "replay max coordinate error {worst_x}");
+}
+
+/// Bound on the difference of mixture logits (fp32 against fp32). The v9 networks agree to 1e-5; the v13 atom-graph networks have
+/// activations twice as large (sugar tokens up to 48, logits up to 17) and agree to 1.5e-4 (9e-6 of the largest logit; Python on
+/// the CPU against Python on the GPU differs by 2e-5 to 3e-5 on the same inputs).
+fn logit_tol(m: &TreeModel) -> f32 {
+    if m.meta().config.atom_graph {
+        3e-4
+    } else {
+        1e-4
+    }
 }
 
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -478,8 +524,8 @@ fn relaxation_matches_python() {
     // the exported settings are the validity check's, not a copy that could drift
     assert_eq!(s.vdw_margin, glycoflow_core::quality::TARGET as f32);
     assert_eq!((s.w_rep, s.steps, s.repel_bonds), (100.0, 300, 3));
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let nh = g.heavy.len();
         // the pair lists
@@ -587,8 +633,8 @@ fn relaxation_leaves_no_more_rejected_conformers_than_python() {
     let m = model();
     let s = &m.meta().polish;
     let (mut rust_total, mut py_total, mut count) = (0f32, 0f32, 0f32);
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let (n, nh) = (g.tables.n_atoms, g.heavy.len());
         let checker = Checker::new(&g.glycan.topology, &g.glycan.elements, &g.template);
@@ -662,8 +708,8 @@ fn relaxation_leaves_no_more_rejected_conformers_than_python() {
 fn hydrogens_match_python() {
     let m = model();
     let mut worst = 0f32;
-    for name in CASES {
-        let fx = Fixture::load(name);
+    for name in cases() {
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         let n = g.tables.n_atoms;
         let frames = hydrogen_frames(&g.glycan.elements, &g.glycan.bonds);
@@ -697,7 +743,7 @@ fn hydrogens_match_python() {
 fn hydrogen_bonds_keep_their_length() {
     let m = model();
     for name in ["core_man3", "sialyl_biantennary", "araf4", "sulfated"] {
-        let fx = Fixture::load(name);
+        let fx = Fixture::load(&name);
         let b = built(&fx);
         let g = m.prepare(&b).unwrap();
         let ens = m
@@ -927,7 +973,7 @@ fn mean_sd(x: &[f64]) -> (f64, f64) {
 fn ensemble_statistics_match_python() {
     let m = model();
     for name in ["lacnac", "core_man3"] {
-        let fx = Fixture::load(name);
+        let fx = Fixture::load(&name);
         let g = m.prepare(&built(&fx)).unwrap();
         for polished in [false, true] {
             let tag = if polished { "pol_" } else { "" };

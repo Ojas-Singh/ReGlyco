@@ -26,10 +26,33 @@ pub struct TreeConfig {
     pub mixtures: usize,
     #[serde(default = "mixture")]
     pub head: String,
+    /// v13: a message-passing network over the glycan's bond graph (element, atom name, ring flag and the tetrahedral sense of
+    /// every sp3 carbon) adds the chemistry of each sugar, each glycosidic link and each slot's atoms to the topology encoder
+    #[serde(default)]
+    pub atom_graph: bool,
+    #[serde(default = "graph_dim")]
+    pub graph_dim: usize,
+    #[serde(default = "graph_layers")]
+    pub graph_layers: usize,
+    /// `false`: the residue-type and link-code tokens are not used (the model knows a sugar through its atoms only)
+    #[serde(default = "yes")]
+    pub use_res_tokens: bool,
+    /// training only (residue and link tokens hidden per sugar); no effect on sampling
+    #[serde(default)]
+    pub token_drop: f32,
 }
 
 fn mixture() -> String {
     "mixture".to_string()
+}
+fn graph_dim() -> usize {
+    128
+}
+fn graph_layers() -> usize {
+    6
+}
+fn yes() -> bool {
+    true
 }
 
 fn rbf_dist() -> Rbf {
@@ -81,6 +104,13 @@ pub struct TreeConstants {
     /// attention heads of the slot blocks
     #[serde(default = "head_dim_slots")]
     pub head_dim_slots: usize,
+    /// volume (A^3) of three bond vectors below which a carbon has no tetrahedral sense (`model.CHIRAL_MIN_VOLUME`)
+    #[serde(default = "chiral_min_volume")]
+    pub chiral_min_volume: f64,
+}
+
+fn chiral_min_volume() -> f64 {
+    1.2
 }
 
 fn angle_mean() -> f32 {
@@ -125,6 +155,7 @@ impl Default for TreeConstants {
             kappa_clamp: kappa_clamp(),
             log_scale_clamp: log_scale_clamp(),
             head_dim_slots: head_dim_slots(),
+            chiral_min_volume: chiral_min_volume(),
         }
     }
 }
@@ -206,6 +237,66 @@ impl Default for PolishSettings {
     }
 }
 
+/// The shape-preserving relaxation of v13 (`glycoflow.tree.relax.SHAPE_PRESERVING`, "R5"): the relaxation above plus an elastic
+/// restraint on every ring-centroid distance below `cent_max` towards its value in the sampled conformer, contact floors per
+/// pair class at the contact walls of the MD ensembles instead of the van der Waals floor, and a Gaussian well on the
+/// donor-involving O / N pairs. The contact pairs are heavy atoms of different residues at least four bonds and at least
+/// `min_sep` glycosidic linkages apart; a donor is a heavy O or N atom that carries a hydrogen in the built structure.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShapeRelax {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "r_steps")]
+    pub steps: usize,
+    #[serde(default = "p_lr")]
+    pub lr: f32,
+    #[serde(default = "p_w_rep")]
+    pub w_rep: f32,
+    #[serde(default = "r_w_cent")]
+    pub w_cent: f32,
+    #[serde(default = "r_cent_max")]
+    pub cent_max: f32,
+    /// floors (angstrom) of the pair classes `CC` (C..C), `CP` (C..O or N), `DD` (donor-donor), `DA` (donor-acceptor) and `AA`
+    /// (neither a donor); a pair of another class keeps its van der Waals floor
+    #[serde(default)]
+    pub contact_floors: std::collections::BTreeMap<String, f32>,
+    /// depth of the well (kcal-like units of the objective), its centre and width (angstrom)
+    #[serde(default)]
+    pub well: f32,
+    #[serde(default = "r_well_centre")]
+    pub well_centre: f32,
+    #[serde(default = "r_well_width")]
+    pub well_width: f32,
+    #[serde(default = "r_min_sep")]
+    pub min_sep: usize,
+}
+
+fn r_steps() -> usize {
+    600
+}
+fn r_w_cent() -> f32 {
+    10.0
+}
+fn r_cent_max() -> f32 {
+    12.0
+}
+fn r_well_centre() -> f32 {
+    2.85
+}
+fn r_well_width() -> f32 {
+    0.25
+}
+fn r_min_sep() -> usize {
+    2
+}
+
+impl ShapeRelax {
+    /// The floors by class, in the order CC, CP, DD, DA, AA (`None`: the class keeps its van der Waals floor).
+    pub fn floors(&self) -> [Option<f32>; 5] {
+        ["CC", "CP", "DD", "DA", "AA"].map(|k| self.contact_floors.get(k).copied())
+    }
+}
+
 /// The residue library the model is paired with.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LibraryRef {
@@ -227,6 +318,9 @@ pub struct TreeMeta {
     pub constants: TreeConstants,
     #[serde(default)]
     pub polish: PolishSettings,
+    /// v13: the shape-preserving relaxation the engine uses by default when the model has it
+    #[serde(default)]
+    pub relax: Option<ShapeRelax>,
     #[serde(default)]
     pub library: LibraryRef,
     #[serde(default)]

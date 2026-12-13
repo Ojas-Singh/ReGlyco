@@ -55,18 +55,93 @@ pub struct TreeTables {
     pub rank: Vec<usize>,
     /// slots of a sugar up to the last one that is not padding
     pub used: Vec<usize>,
+    /// tetrahedral sense of every atom (`glycoflow.tree.model.chirality_tags`): 0 none, 1 / 2 the sign of the volume of
+    /// its first three heavy neighbours; the node feature of the atom graph
+    pub chir: Vec<u8>,
+    /// the two atoms of the bond to the parent of every sugar (parent side, child side; `[0, 0]` for the root)
+    pub link_atom: Vec<[usize; 2]>,
+    /// the atoms a slot's value is about [R*V] (a torsion: its quad, the bridge angle: its three atoms) and which of the four
+    /// entries are real
+    pub slot_atom: Vec<[usize; 4]>,
+    pub slot_atom_ok: Vec<[bool; 4]>,
+    /// bonded neighbours of every atom (hydrogens included), the graph the atom-graph encoder passes messages on
+    pub adj: Vec<Vec<usize>>,
+}
+
+/// Volume (A^3) below which three bonds of a carbon are not those of a stereocentre (`model.CHIRAL_MIN_VOLUME`): sp3 carbons
+/// give 1.7 to 3.1, planar ones (carbonyl, carboxylate, amide) below 0.8.
+pub const CHIRAL_MIN_VOLUME: f64 = 1.2;
+
+/// Tetrahedral sense of every carbon with at least three heavy neighbours, as `model.chirality_tags` (single frame): the
+/// first three heavy neighbours ordered ring neighbours first, then by element and atom name (then atom index); the tag is 0
+/// when the absolute volume of the three bond vectors is below `min_volume`, else 1 for a positive and 2 for a negative sign.
+pub fn chirality_tags(
+    names: &[String],
+    elements: &[String],
+    adj: &[Vec<usize>],
+    ring_sets: &[Vec<bool>],
+    x: &[[f32; 3]],
+    min_volume: f64,
+) -> Vec<u8> {
+    let mut tag = vec![0u8; names.len()];
+    for a in 0..names.len() {
+        if elements[a] != "C" {
+            continue;
+        }
+        let mut nb: Vec<usize> = adj[a]
+            .iter()
+            .copied()
+            .filter(|&b| elements[b] != "H")
+            .collect();
+        if nb.len() < 3 {
+            continue;
+        }
+        let in_ring = |b: usize| ring_sets.iter().any(|r| r[a] && r[b]);
+        nb.sort_by(|&p, &q| {
+            let kp = (!in_ring(p), &elements[p], &names[p], p);
+            let kq = (!in_ring(q), &elements[q], &names[q], q);
+            kp.cmp(&kq)
+        });
+        let c = x[a].map(f64::from);
+        let v: Vec<[f64; 3]> = nb[..3]
+            .iter()
+            .map(|&b| {
+                let p = x[b].map(f64::from);
+                [p[0] - c[0], p[1] - c[1], p[2] - c[2]]
+            })
+            .collect();
+        let det = v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1])
+            - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0])
+            + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
+        tag[a] = if det.abs() < min_volume {
+            0
+        } else if det > 0.0 {
+            1
+        } else {
+            2
+        };
+    }
+    tag
 }
 
 impl TreeTables {
     pub fn new(g: &Glycan, vocab: &Vocab) -> Result<Self> {
+        Self::with_chiral_volume(g, vocab, CHIRAL_MIN_VOLUME)
+    }
+
+    /// [`TreeTables::new`] with the volume below which a carbon has no tetrahedral sense (the model's constant).
+    pub fn with_chiral_volume(g: &Glycan, vocab: &Vocab, chiral_min_volume: f64) -> Result<Self> {
         let n = g.n_atoms();
         let names = &g.atom_names;
         let topo = &g.topology;
         let heavy: Vec<bool> = g.elements.iter().map(|e| e != "H").collect();
+        // the bond graph (a bond listed twice counts once, as in the topology's distance matrix)
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
         for &[a, b] in &g.bonds {
-            adj[a].push(b);
-            adj[b].push(a);
+            if a != b && !adj[a].contains(&b) {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
         }
 
         // sugars and the atoms that belong to them
@@ -245,8 +320,8 @@ impl TreeTables {
                 lookup(&names[q[3]]),
             ]
         };
-        // (type, kind, ref, tokens) per slot
-        type Slot = (u32, u8, usize, [u32; 4]);
+        // (type, kind, ref, tokens, atoms) per slot
+        type Slot = (u32, u8, usize, [u32; 4], Vec<usize>);
         let mut slots: Vec<Vec<Slot>> = vec![Vec::new(); nr];
         let mut ang_tri = vec![[0usize; 3]; nr];
         let mut ang_tor = vec![0usize; nr];
@@ -256,15 +331,21 @@ impl TreeTables {
             for comp in 0..3usize {
                 let real = comp < 2 || ring_n[s] == 6;
                 slots[s].push(if real {
-                    (4 + comp as u32, KIND_PUCK, comp, [0; 4])
+                    (4 + comp as u32, KIND_PUCK, comp, [0; 4], Vec::new())
                 } else {
-                    (0, KIND_PAD, comp, [0; 4])
+                    (0, KIND_PAD, comp, [0; 4], Vec::new())
                 });
             }
             let mine: Vec<usize> = (0..htors.len()).filter(|&h| owner[h] == s).collect();
             for &h in &mine {
                 if is_link[h] {
-                    slots[s].push((1, KIND_TORS, h, tok4(&topo.quads[htors[h]])));
+                    slots[s].push((
+                        1,
+                        KIND_TORS,
+                        h,
+                        tok4(&topo.quads[htors[h]]),
+                        topo.quads[htors[h]].to_vec(),
+                    ));
                 }
             }
             for &h in &mine {
@@ -284,13 +365,20 @@ impl TreeTables {
                             lookup(&names[q[2]]),
                             0,
                         ],
+                        vec![q[0], q[1], q[2]],
                     ));
                     break;
                 }
             }
             for &h in &mine {
                 if !is_link[h] {
-                    slots[s].push((2, KIND_TORS, h, tok4(&topo.quads[htors[h]])));
+                    slots[s].push((
+                        2,
+                        KIND_TORS,
+                        h,
+                        tok4(&topo.quads[htors[h]]),
+                        topo.quads[htors[h]].to_vec(),
+                    ));
                 }
             }
         }
@@ -299,13 +387,20 @@ impl TreeTables {
         let mut slot_kind = vec![KIND_PAD; nr * nv];
         let mut slot_ref = vec![0usize; nr * nv];
         let mut slot_tok = vec![[0u32; 4]; nr * nv];
+        let mut slot_atom = vec![[0usize; 4]; nr * nv];
+        let mut slot_atom_ok = vec![[false; 4]; nr * nv];
         let mut used = vec![0usize; nr];
         for s in 0..nr {
-            for (v, &(ty, kind, r, tok)) in slots[s].iter().enumerate() {
+            for (v, (ty, kind, r, tok, atoms)) in slots[s].iter().enumerate() {
+                let (ty, kind, r, tok) = (*ty, *kind, *r, *tok);
                 slot_type[s * nv + v] = ty;
                 slot_kind[s * nv + v] = kind;
                 slot_ref[s * nv + v] = r;
                 slot_tok[s * nv + v] = tok;
+                for (p, &a) in atoms.iter().enumerate() {
+                    slot_atom[s * nv + v][p] = a;
+                    slot_atom_ok[s * nv + v][p] = true;
+                }
                 if kind != KIND_PAD {
                     used[s] = v + 1;
                 }
@@ -315,6 +410,14 @@ impl TreeTables {
         for (r, &s) in bfs.iter().enumerate() {
             rank[s] = r;
         }
+        let chir = chirality_tags(
+            names,
+            &g.elements,
+            &adj,
+            &ring_set,
+            &g.templates[0],
+            chiral_min_volume,
+        );
         Ok(Self {
             n_atoms: n,
             n_sugars: nr,
@@ -342,6 +445,11 @@ impl TreeTables {
             order: bfs,
             rank,
             used,
+            chir,
+            link_atom: link_atoms,
+            slot_atom,
+            slot_atom_ok,
+            adj,
         })
     }
 
