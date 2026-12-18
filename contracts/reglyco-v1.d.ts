@@ -171,7 +171,7 @@ export type RepackSite = { site: { anchor: RepackResidue; glycan: RepackResidue[
 /** `analysis.repack` of a run with `options.repack`. */
 export interface RepackAnalysis { method: string; options: Record<string, unknown>; sites: RepackSite[] }
 /** One relaxed candidate pose of a placed first sugar. */
-export interface PlacedCandidate { index: number; stage1_score: number; energy: number | null; value: number; rmsd_to_chosen: number | null }
+export interface PlacedCandidate { index: number; stage1_score: number; energy: number | null; value: number; rmsd_to_chosen: number | null; terms: [number, number, number]; root: [number, number, number][] | null }
 /** Where Place put the first sugar of an N-glycan (angles in degrees, lengths in Å). */
 export interface Placement {
   anchor: RepackResidue; chi1: number; chi2: number; phi: number;
