@@ -310,7 +310,11 @@ fn methyl_aglycone_sits_at_a_real_bond_angle() {
     assert!((d(o1, ch3) - 1.399).abs() < 1.0e-6, "O1-CH3 {}", d(o1, ch3));
     assert!((angle - 111.6).abs() < 0.05, "C1-O1-CH3 angle {angle}");
     // the whole point: the methyl is a bond away from the anomeric carbon, not on top of it
-    assert!(d(c1, ch3) > 2.2, "C1-CH3 {} (unoriented gives ~0.97)", d(c1, ch3));
+    assert!(
+        d(c1, ch3) > 2.2,
+        "C1-CH3 {} (unoriented gives ~0.97)",
+        d(c1, ch3)
+    );
 }
 
 #[test]
@@ -327,7 +331,9 @@ fn methyl_glycosides_and_sialic_acids_build_from_the_shipped_library() {
         "DNeup5Aca2-8DNeup5Aca2-OH",
         "DNeup5Aca2-OME",
     ] {
-        let built = lib.build(sequence, None).unwrap_or_else(|e| panic!("{sequence}: {e}"));
+        let built = lib
+            .build(sequence, None)
+            .unwrap_or_else(|e| panic!("{sequence}: {e}"));
         let pos = |res: &str, name: &str| {
             built
                 .atom_names
@@ -340,8 +346,15 @@ fn methyl_glycosides_and_sialic_acids_build_from_the_shipped_library() {
             ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
         };
         if sequence.ends_with("OME") {
-            let (o1, ch3) = (pos("OME", "O1").expect("OME O1"), pos("OME", "CH3").expect("OME CH3"));
-            assert!((d(o1, ch3) - 1.399).abs() < 1.0e-6, "{sequence}: O-CH3 {}", d(o1, ch3));
+            let (o1, ch3) = (
+                pos("OME", "O1").expect("OME O1"),
+                pos("OME", "CH3").expect("OME CH3"),
+            );
+            assert!(
+                (d(o1, ch3) - 1.399).abs() < 1.0e-6,
+                "{sequence}: O-CH3 {}",
+                d(o1, ch3)
+            );
         }
         // the aglycone oxygen is bonded to the anomeric carbon of the root: C1 of an aldose, C2 of a sialic acid
         let o = built
@@ -350,12 +363,32 @@ fn methyl_glycosides_and_sialic_acids_build_from_the_shipped_library() {
             .zip(&built.atom_names)
             .position(|(r, a)| (r == "ROH" || r == "OME") && a == "O1")
             .expect("aglycone oxygen");
-        let root = built.res_names.iter().zip(&built.res_ids).find(|(r, _)| *r != "ROH" && *r != "OME").map(|(_, id)| *id).unwrap();
-        let root_name = built.res_names.iter().zip(&built.res_ids).find(|(_, id)| **id == root).map(|(r, _)| r.clone()).unwrap();
-        let anomeric = if root_name.ends_with("SA") || root_name.ends_with("SB") { "C2" } else { "C1" };
+        let root = built
+            .res_names
+            .iter()
+            .zip(&built.res_ids)
+            .find(|(r, _)| *r != "ROH" && *r != "OME")
+            .map(|(_, id)| *id)
+            .unwrap();
+        let root_name = built
+            .res_names
+            .iter()
+            .zip(&built.res_ids)
+            .find(|(_, id)| **id == root)
+            .map(|(r, _)| r.clone())
+            .unwrap();
+        let anomeric = if root_name.ends_with("SA") || root_name.ends_with("SB") {
+            "C2"
+        } else {
+            "C1"
+        };
         let c = (0..built.atom_names.len())
             .position(|i| built.res_ids[i] == root && built.atom_names[i] == anomeric)
             .unwrap_or_else(|| panic!("{sequence}: root {root_name} has no {anomeric}"));
-        assert!(d(o, c) < 1.6, "{sequence}: glycosidic O-{anomeric} {}", d(o, c));
+        assert!(
+            d(o, c) < 1.6,
+            "{sequence}: glycosidic O-{anomeric} {}",
+            d(o, c)
+        );
     }
 }
