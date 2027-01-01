@@ -1,7 +1,7 @@
-# GlycoFlow density fitting
+# Density fitting with GlycoFlow-FM
 
 `reglyco refine --objective density` fits the glycan at each `--replace-glycan` site with the
-GlycoFlow flow model (crate `reglyco-glycoflow` on the open GlycoFlow engine
+GlycoFlow-FM flow-matching model (crate `reglyco-glycoflow` on the open GlycoFlow engine
 `crates/glycoflow-core`). It is ReGlyco's only density fitter; the earlier
 GlycoShape-ensemble fitter (`--density-effort`, `--density-deep-strategy`, ...) was removed after
 tag `pre-glycoflow-density`, and `--density-search` is accepted only as `glycoflow`.
@@ -20,7 +20,7 @@ map or, with `--pdb-id`, downloads the PDBe EDS (or, with `--density-map-source 
 2Fo-Fc) map; `--density-sigma` and `--density-resolution` override the calibrated atom width and
 the REMARK 2 resolution.
 
-The trained GlycoFlow model is **not** part of this repository and is not covered by its
+The trained GlycoFlow-FM model is **not** part of this repository and is not covered by its
 licence. A model directory holds `glycoflow.safetensors` (weights), `glycoflow.json` (network
 configuration) and `residue_library.json` (residue templates and pucker states); it is licensed
 under the GlycoFlow Source-Available Non-Commercial License (non-commercial academic research;
@@ -33,12 +33,12 @@ the model with the user's Hugging Face token (`$HF_TOKEN` or `hf auth login`) at
 with SHA-256 checks (`crates/reglyco-cli/src/glycoflow_model.rs`). Build with `--features reglyco-cli/glycoflow-cuda`
 (`CUDA_COMPUTE_CAP=121` on a GB10) for the GPU path; the CPU path needs no feature.
 
-What it does: observation-guided GlycoFlow generation (384 samples, 8 Heun steps), refinement of 24 distinct
+What it does: observation-guided GlycoFlow-FM generation (384 samples, 8 Heun steps), refinement of 24 distinct
 basins on one candidate-independent site likelihood (`reglyco-density::site_likelihood`) plus
-contact, amide and GlycoFlow-prior terms; a final contact-validity stage; restrained Cartesian
+contact, amide and GlycoFlow-FM prior terms; a final contact-validity stage; restrained Cartesian
 refinement of every basin (atoms move freely with the template's bonds, 1-3 distances and chiral
 volumes as restraints; basins are ranked afterwards, with the same contact escalation); a calibrated support
-test that marks residues without density, which are then regenerated from the GlycoFlow prior and
+test that marks residues without density, which are then regenerated from the GlycoFlow-FM prior and
 labelled as prior-driven.
 
 Sites: any residue in `reglyco_glycoflow::anchor::ANCHORS`.
@@ -89,7 +89,7 @@ deposit) and then calling `workflow::extend_one` gives two things:
 - **Built residues** (`infer::Gate`): those that pass the support test and whose density is at least
   0.3 of the way from solvent to protein, with a built parent. This is the model; only this is
   evidence.
-- **An ensemble for the rest** (`ensemble.rs`): GlycoFlow completions conditioned on the built
+- **An ensemble for the rest** (`ensemble.rs`): GlycoFlow-FM completions conditioned on the built
   residues and on the protein around them (128 by default), each moved off its contacts and kept
   only if clear; up to eight representative conformers with populations; and per residue its spread,
   its order parameter (the density an ensemble this wide leaves, relative to an ordered residue), the

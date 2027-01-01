@@ -1,7 +1,7 @@
 # reglyco-glycoflow
 
-Fits a glycan of known sequence to a protein site in a density map with the frozen GlycoFlow
-flow model. Rust port of the Python reference `glycoflow/fitting/` (GlycoFlow repository);
+Fits a glycan of known sequence to a protein site in a density map with the frozen GlycoFlow-FM
+model. Rust port of the Python reference `glycoflow/fitting/` (GlycoFlow repository);
 used by `reglyco refine --objective density`.
 
 ## Engine (open) and model (licensed)
@@ -10,7 +10,7 @@ The GlycoFlow inference engine (`crates/glycoflow-core`: GLYCAM builder, torsion
 network, ODE sampler with a guidance hook) is part of this workspace and open source under
 ReGlyco's licence.
 
-The trained GlycoFlow model is **not** part of this repository and is not covered by its
+The trained GlycoFlow-FM model is **not** part of this repository and is not covered by its
 licence. A model directory holds `glycoflow.safetensors` (weights), `glycoflow.json` (network
 configuration) and `residue_library.json` (residue templates and pucker states); it is licensed
 under the GlycoFlow Source-Available Non-Commercial License (non-commercial academic research;
