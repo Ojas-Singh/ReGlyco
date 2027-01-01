@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use super::geom::linspace;
 use super::graph::AtomGraph;
 use super::meta::{TreeConfig, TreeConstants};
-use super::tables::TreeTables;
 use super::nn::{attend_one, gelu, norm_rows, sigmoid, silu, Lin, Ln};
+use super::tables::TreeTables;
 use crate::error::{Error, Result};
 
 /// The tensors of a safetensors file, converted to f32 one at a time as they are taken (a model is 128 MB: the whole

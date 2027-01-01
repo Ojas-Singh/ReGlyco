@@ -56,17 +56,22 @@ pub fn torsion_centres(values: &[f64], bins: usize, minfrac: f64) -> Vec<f64> {
         .collect();
     let mut h = vec![0f64; bins];
     for &v in &t {
-        let i = (((v + PI) / TWO_PI * bins as f64).floor() as isize).clamp(0, bins as isize - 1) as usize;
+        let i = (((v + PI) / TWO_PI * bins as f64).floor() as isize).clamp(0, bins as isize - 1)
+            as usize;
         h[i] += 1.0;
     }
     // Gaussian kernel of sigma 2 bins over +-6, normalised; the histogram wrapped around the circle
-    let mut kern: Vec<f64> = (-6..=6).map(|i| (-0.5 * (i as f64 / 2.0).powi(2)).exp()).collect();
+    let mut kern: Vec<f64> = (-6..=6)
+        .map(|i| (-0.5 * (i as f64 / 2.0).powi(2)).exp())
+        .collect();
     let ks: f64 = kern.iter().sum();
     kern.iter_mut().for_each(|k| *k /= ks);
     let s: Vec<f64> = (0..bins)
         .map(|i| {
             (-6..=6isize)
-                .map(|d| h[(i as isize + d).rem_euclid(bins as isize) as usize] * kern[(d + 6) as usize])
+                .map(|d| {
+                    h[(i as isize + d).rem_euclid(bins as isize) as usize] * kern[(d + 6) as usize]
+                })
                 .sum()
         })
         .collect();
@@ -163,7 +168,16 @@ pub fn cell_arcs(centres: &[f64]) -> Vec<(f64, f64)> {
     cc.push(centres[0] + TWO_PI);
     let mid: Vec<f64> = (0..k).map(|i| (cc[i] + cc[i + 1]) / 2.0).collect();
     (0..k)
-        .map(|i| (if i > 0 { mid[i - 1] } else { mid[k - 1] - TWO_PI }, mid[i]))
+        .map(|i| {
+            (
+                if i > 0 {
+                    mid[i - 1]
+                } else {
+                    mid[k - 1] - TWO_PI
+                },
+                mid[i],
+            )
+        })
         .collect()
 }
 
@@ -216,9 +230,14 @@ pub fn vm_mixture_arc_masses(
     arcs: &[(f64, f64)],
     gl: &(Vec<f64>, Vec<f64>),
 ) -> Vec<f64> {
-    let max = logits[..m].iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+    let max = logits[..m]
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max) as f64;
     let sum: f64 = logits[..m].iter().map(|&l| (l as f64 - max).exp()).sum();
-    if !(max.is_finite() && sum.is_finite() && sum > 0.0) || logits[m..4 * m].iter().any(|v| !v.is_finite()) {
+    if !(max.is_finite() && sum.is_finite() && sum > 0.0)
+        || logits[m..4 * m].iter().any(|v| !v.is_finite())
+    {
         return vec![f64::NAN; arcs.len()];
     }
     // (weight, mean, kappa, log of the density's normalisation) per component
@@ -383,7 +402,9 @@ impl LinkagePartition {
         (0..t.n_sugars)
             .filter(|&s| t.parent[s] != s)
             .filter_map(|s| {
-                let v: Vec<usize> = (0..t.n_slots).filter(|&j| t.slot_type[s * t.n_slots + j] == 1).collect();
+                let v: Vec<usize> = (0..t.n_slots)
+                    .filter(|&j| t.slot_type[s * t.n_slots + j] == 1)
+                    .collect();
                 (!v.is_empty()).then_some((s, v))
             })
             .collect()
@@ -400,7 +421,8 @@ impl LinkagePartition {
             .map(|(s, vs)| {
                 vs.iter()
                     .map(|&v| {
-                        let col: Vec<f64> = (0..n).map(|i| vals[(i * r + s) * nv + v] as f64).collect();
+                        let col: Vec<f64> =
+                            (0..n).map(|i| vals[(i * r + s) * nv + v] as f64).collect();
                         torsion_centres(&col, 72, MIN_CELL_FRACTION)
                     })
                     .collect()
@@ -418,7 +440,10 @@ impl LinkagePartition {
     pub fn validate(&self, g: &TreeGlycan) -> Result<()> {
         let want = Self::link_slots(g);
         let bad = |m: &str| Err(Error::Invalid(format!("linkage partition: {m}")));
-        if self.sugars.len() != want.len() || self.slots.len() != want.len() || self.centres.len() != want.len() {
+        if self.sugars.len() != want.len()
+            || self.slots.len() != want.len()
+            || self.centres.len() != want.len()
+        {
             return bad("it does not belong to this glycan (linkage sugars differ)");
         }
         for (l, (s, vs)) in want.iter().enumerate() {
@@ -427,7 +452,8 @@ impl LinkagePartition {
             }
             for c in &self.centres[l] {
                 let ok = !c.is_empty()
-                    && c.iter().all(|v| v.is_finite() && *v >= -PI - 1e-9 && *v < PI - 1e-9)
+                    && c.iter()
+                        .all(|v| v.is_finite() && *v >= -PI - 1e-9 && *v < PI - 1e-9)
                     && c.windows(2).all(|w| w[1] - w[0] > 1e-9)
                     && c[c.len() - 1] - c[0] < TWO_PI - 1e-9;
                 if !ok {
@@ -440,7 +466,10 @@ impl LinkagePartition {
 
     /// Cells per torsion of every linkage.
     pub fn radix(&self) -> Vec<Vec<usize>> {
-        self.centres.iter().map(|cs| cs.iter().map(Vec::len).collect()).collect()
+        self.centres
+            .iter()
+            .map(|cs| cs.iter().map(Vec::len).collect())
+            .collect()
     }
 
     /// Number of states of every linkage.
@@ -459,7 +488,10 @@ impl LinkagePartition {
                     .map(|l| {
                         let mut code = 0;
                         for (j, &v) in self.slots[l].iter().enumerate() {
-                            let cell = nearest(vals[(i * r + self.sugars[l]) * nv + v] as f64, &self.centres[l][j]);
+                            let cell = nearest(
+                                vals[(i * r + self.sugars[l]) * nv + v] as f64,
+                                &self.centres[l][j],
+                            );
                             code = code * self.centres[l][j].len() + cell;
                         }
                         code
@@ -521,7 +553,11 @@ fn kmeans(x: &[Vec<f64>], k: usize, iters: usize, seed: u64) -> (Vec<Vec<f64>>, 
             .map(|p| cen.iter().map(|c| d2(p, c)).fold(f64::INFINITY, f64::min))
             .collect();
         let tot: f64 = d.iter().sum();
-        let pick = if tot > 0.0 { rng.categorical(&d) } else { (rng.uniform_f64() * n as f64) as usize % n };
+        let pick = if tot > 0.0 {
+            rng.categorical(&d)
+        } else {
+            (rng.uniform_f64() * n as f64) as usize % n
+        };
         cen.push(x[pick].clone());
     }
     for _ in 0..iters {
@@ -529,15 +565,26 @@ fn kmeans(x: &[Vec<f64>], k: usize, iters: usize, seed: u64) -> (Vec<Vec<f64>>, 
         let dim = x[0].len();
         let new: Vec<Vec<f64>> = (0..k)
             .map(|j| {
-                let members: Vec<&Vec<f64>> = x.iter().zip(&lab).filter(|(_, &l)| l == j).map(|(p, _)| p).collect();
+                let members: Vec<&Vec<f64>> = x
+                    .iter()
+                    .zip(&lab)
+                    .filter(|(_, &l)| l == j)
+                    .map(|(p, _)| p)
+                    .collect();
                 if members.is_empty() {
                     cen[j].clone()
                 } else {
-                    (0..dim).map(|q| members.iter().map(|p| p[q]).sum::<f64>() / members.len() as f64).collect()
+                    (0..dim)
+                        .map(|q| members.iter().map(|p| p[q]).sum::<f64>() / members.len() as f64)
+                        .collect()
                 }
             })
             .collect();
-        let done = new.iter().zip(&cen).all(|(a, b)| a.iter().zip(b).all(|(u, v)| (u - v).abs() <= 1e-8 + 1e-5 * v.abs()));
+        let done = new.iter().zip(&cen).all(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .all(|(u, v)| (u - v).abs() <= 1e-8 + 1e-5 * v.abs())
+        });
         cen = new;
         if done {
             break;
@@ -557,7 +604,12 @@ impl ShapeBasins {
     /// Fit on the features of the draws (an empty cluster, from duplicate seeds, is dropped and the labels renumbered).
     pub fn fit(features: &[Vec<f64>], k: usize, seed: u64) -> (Self, Vec<usize>) {
         if features.is_empty() {
-            return (Self { centres: Vec::new() }, Vec::new());
+            return (
+                Self {
+                    centres: Vec::new(),
+                },
+                Vec::new(),
+            );
         }
         let k = k.clamp(1, features.len());
         let (mut cen, mut lab) = kmeans(features, k, 100, seed);
@@ -573,17 +625,30 @@ impl ShapeBasins {
 
     pub fn assign(&self, features: &[Vec<f64>]) -> Result<Vec<usize>> {
         if !features.is_empty() && !self.is_valid_for(features[0].len()) {
-            return Err(Error::Invalid("shape basins: no centres, or centres of another width than the features".into()));
+            return Err(Error::Invalid(
+                "shape basins: no centres, or centres of another width than the features".into(),
+            ));
         }
-        if features.iter().any(|p| p.len() != self.centres.first().map_or(0, Vec::len) || p.iter().any(|v| !v.is_finite())) {
-            return Err(Error::Invalid("shape basins: a feature row is not finite or has the wrong width".into()));
+        if features.iter().any(|p| {
+            p.len() != self.centres.first().map_or(0, Vec::len) || p.iter().any(|v| !v.is_finite())
+        }) {
+            return Err(Error::Invalid(
+                "shape basins: a feature row is not finite or has the wrong width".into(),
+            ));
         }
-        Ok(features.iter().map(|p| argmin_centre(p, &self.centres)).collect())
+        Ok(features
+            .iter()
+            .map(|p| argmin_centre(p, &self.centres))
+            .collect())
     }
 
     /// Whether the basins can label `dim`-dimensional features: at least one centre, each of that width and finite.
     pub fn is_valid_for(&self, dim: usize) -> bool {
-        !self.centres.is_empty() && self.centres.iter().all(|c| c.len() == dim && c.iter().all(|v| v.is_finite()))
+        !self.centres.is_empty()
+            && self
+                .centres
+                .iter()
+                .all(|c| c.len() == dim && c.iter().all(|v| v.is_finite()))
     }
 }
 
@@ -698,7 +763,11 @@ impl TreeModel {
         seed: u64,
     ) -> Result<Vec<Vec<Vec<f64>>>> {
         let n = self.populations_preflight(g, vals, part)?;
-        let mut out: Vec<Vec<Vec<f64>>> = part.n_states().iter().map(|&k| vec![vec![0f64; k]; n]).collect();
+        let mut out: Vec<Vec<Vec<f64>>> = part
+            .n_states()
+            .iter()
+            .map(|&k| vec![vec![0f64; k]; n])
+            .collect();
         let invalid = self.state_mass_batches(g, vals, part, m, seed, 64, |l, i0, rows| {
             for (i, row) in rows.iter().enumerate() {
                 out[l][i0 + i].copy_from_slice(row);
@@ -714,7 +783,12 @@ impl TreeModel {
 
     /// The checks the population estimators share: whole draws of this glycan, finite, and a partition that fits the glycan with a
     /// bounded number of states per linkage. Returns the number of draws.
-    fn populations_preflight(&self, g: &TreeGlycan, vals: &[f32], part: &LinkagePartition) -> Result<usize> {
+    fn populations_preflight(
+        &self,
+        g: &TreeGlycan,
+        vals: &[f32],
+        part: &LinkagePartition,
+    ) -> Result<usize> {
         let t = &g.tables;
         let row = t.n_sugars * t.n_slots;
         if row == 0 || vals.is_empty() || vals.len() % row != 0 {
@@ -732,9 +806,14 @@ impl TreeModel {
         for (l, cs) in part.centres.iter().enumerate() {
             let mut k = 1usize;
             for c in cs {
-                k = k.checked_mul(c.len()).filter(|&k| k <= MAX_STATES).ok_or_else(|| {
-                    Error::Invalid(format!("populations: linkage {l} has more than {MAX_STATES} states"))
-                })?;
+                k = k
+                    .checked_mul(c.len())
+                    .filter(|&k| k <= MAX_STATES)
+                    .ok_or_else(|| {
+                        Error::Invalid(format!(
+                            "populations: linkage {l} has more than {MAX_STATES} states"
+                        ))
+                    })?;
             }
         }
         Ok(vals.len() / row)
@@ -793,22 +872,28 @@ impl TreeModel {
                 for i in 0..b {
                     for j in 0..rep {
                         let row = i * rep + j;
-                        cg[row * dh..(row + 1) * dh].copy_from_slice(&ctx[(i * r + s) * dh..(i * r + s + 1) * dh]);
+                        cg[row * dh..(row + 1) * dh]
+                            .copy_from_slice(&ctx[(i * r + s) * dh..(i * r + s + 1) * dh]);
                         given[row * nv..(row + 1) * nv]
                             .copy_from_slice(&bvals[(i * r + s) * nv..(i * r + s + 1) * nv]);
                     }
                 }
                 // one random stream per re-draw, named by the draw's index in the whole run (not in its batch)
                 let mut rngs: Vec<SplitMix64> = (0..rows)
-                    .map(|row| conformer_stream(seed ^ (0xA5A5_0000 + l as u64), ((i0 * rep) + row) as u64))
+                    .map(|row| {
+                        conformer_stream(seed ^ (0xA5A5_0000 + l as u64), ((i0 * rep) + row) as u64)
+                    })
                     .collect();
-                let (vals_new, logits) = slot_chain(&self.net, g, s, &cg, &given, rows, vs[first], vs[last], &mut rngs);
+                let (vals_new, logits) = slot_chain(
+                    &self.net, g, s, &cg, &given, rows, vs[first], vs[last], &mut rngs,
+                );
                 for row in 0..rows {
                     let i = row / rep;
                     // the cells of the earlier torsions of the (re-drawn) row, then the exact mass of every cell of the last one
                     let mut code_prev = 0usize;
                     for j in 0..last {
-                        code_prev = code_prev * ks[j] + nearest(vals_new[row * nv + vs[j]] as f64, &part.centres[l][j]);
+                        code_prev = code_prev * ks[j]
+                            + nearest(vals_new[row * nv + vs[j]] as f64, &part.centres[l][j]);
                     }
                     let masses = vm_mixture_arc_masses(
                         &logits[row * 4 * mm..(row + 1) * 4 * mm],
@@ -905,7 +990,9 @@ impl TreeModel {
         let (r, nv) = (t.n_sugars, t.n_slots);
         let n = ens.count;
         if n == 0 || ens.values.len() != n * r * nv {
-            return Err(Error::Invalid("populations: the draws do not belong to this glycan".into()));
+            return Err(Error::Invalid(
+                "populations: the draws do not belong to this glycan".into(),
+            ));
         }
         let vals = &ens.values;
         let fitted;
@@ -925,20 +1012,31 @@ impl TreeModel {
         // dense tensor of draws x states)
         // Welford's running mean and sum of squared deviations per state (a draw at a time)
         let rb: Option<Vec<(Vec<f64>, Vec<f64>)>> = if opts.m >= 0 {
-            let mut acc: Vec<(Vec<f64>, Vec<f64>)> =
-                part.n_states().iter().map(|&k| (vec![0f64; k], vec![0f64; k])).collect();
+            let mut acc: Vec<(Vec<f64>, Vec<f64>)> = part
+                .n_states()
+                .iter()
+                .map(|&k| (vec![0f64; k], vec![0f64; k]))
+                .collect();
             let mut seen = vec![0usize; part.sugars.len()];
-            let invalid = self.state_mass_batches(g, vals, part, opts.m as usize, opts.seed, opts.batch, |l, _i0, rows| {
-                for row in rows {
-                    seen[l] += 1;
-                    let cnt = seen[l] as f64;
-                    for (j, &v) in row.iter().enumerate() {
-                        let delta = v - acc[l].0[j];
-                        acc[l].0[j] += delta / cnt;
-                        acc[l].1[j] += delta * (v - acc[l].0[j]);
+            let invalid = self.state_mass_batches(
+                g,
+                vals,
+                part,
+                opts.m as usize,
+                opts.seed,
+                opts.batch,
+                |l, _i0, rows| {
+                    for row in rows {
+                        seen[l] += 1;
+                        let cnt = seen[l] as f64;
+                        for (j, &v) in row.iter().enumerate() {
+                            let delta = v - acc[l].0[j];
+                            acc[l].0[j] += delta / cnt;
+                            acc[l].1[j] += delta * (v - acc[l].0[j]);
+                        }
                     }
-                }
-            });
+                },
+            );
             if invalid > 0 {
                 return Err(Error::Invalid(format!(
                     "populations: {invalid} re-drawn linkage heads had non-finite or empty cell masses (the model's output is not a distribution)"
@@ -960,7 +1058,10 @@ impl TreeModel {
                 }
                 c.iter().map(|v| v / n as f64).collect()
             };
-            let ci: Vec<(f64, f64)> = cnt.iter().map(|&c| jeffreys_interval(c * n as f64, n as f64, 0.95)).collect();
+            let ci: Vec<(f64, f64)> = cnt
+                .iter()
+                .map(|&c| jeffreys_interval(c * n as f64, n as f64, 0.95))
+                .collect();
             let (p, se, lo, hi);
             match &rb {
                 Some(acc) => {
@@ -968,12 +1069,24 @@ impl TreeModel {
                     p = acc[l].0.clone();
                     // sample sd from the running sum of squared deviations
                     se = (0..k)
-                        .map(|j| if n > 1 { ((acc[l].1[j] / (nf - 1.0)).max(0.0) / nf).sqrt() } else { f64::NAN })
+                        .map(|j| {
+                            if n > 1 {
+                                ((acc[l].1[j] / (nf - 1.0)).max(0.0) / nf).sqrt()
+                            } else {
+                                f64::NAN
+                            }
+                        })
                         .collect::<Vec<_>>();
                     // normal interval, never below 3/n above; with no spread among the draws (a state no draw reached, or a constant
                     // mass) the interval of the counts, widened to hold the estimate
                     lo = (0..k)
-                        .map(|j| if se[j] > 0.0 { (p[j] - 1.96 * se[j]).clamp(0.0, 1.0) } else { ci[j].0.min(p[j]) })
+                        .map(|j| {
+                            if se[j] > 0.0 {
+                                (p[j] - 1.96 * se[j]).clamp(0.0, 1.0)
+                            } else {
+                                ci[j].0.min(p[j])
+                            }
+                        })
                         .collect::<Vec<_>>();
                     hi = (0..k)
                         .map(|j| {
@@ -987,7 +1100,16 @@ impl TreeModel {
                 }
                 None => {
                     p = cnt.clone();
-                    se = cnt.iter().map(|&c| if n > 1 { (c * (1.0 - c) / n as f64).sqrt() } else { f64::NAN }).collect();
+                    se = cnt
+                        .iter()
+                        .map(|&c| {
+                            if n > 1 {
+                                (c * (1.0 - c) / n as f64).sqrt()
+                            } else {
+                                f64::NAN
+                            }
+                        })
+                        .collect();
                     lo = ci.iter().map(|c| c.0).collect();
                     hi = ci.iter().map(|c| c.1).collect();
                 }
@@ -1053,12 +1175,17 @@ impl TreeModel {
             counts[l] += 1;
         }
         let p: Vec<f64> = counts.iter().map(|&c| c as f64 / n as f64).collect();
-        let ci: Vec<(f64, f64)> = counts.iter().map(|&c| jeffreys_interval(c as f64, n as f64, 0.95)).collect();
+        let ci: Vec<(f64, f64)> = counts
+            .iter()
+            .map(|&c| jeffreys_interval(c as f64, n as f64, 0.95))
+            .collect();
         let medoid: Vec<i64> = (0..kb)
             .map(|j| {
                 (0..n)
                     .filter(|&i| lab[i] == j)
-                    .min_by(|&a, &b| d2(&feats[a], &sb.centres[j]).total_cmp(&d2(&feats[b], &sb.centres[j])))
+                    .min_by(|&a, &b| {
+                        d2(&feats[a], &sb.centres[j]).total_cmp(&d2(&feats[b], &sb.centres[j]))
+                    })
                     .map_or(-1, |i| i as i64)
             })
             .collect();
@@ -1066,8 +1193,14 @@ impl TreeModel {
         let dg: Vec<f64> = p.iter().map(|&pj| free_energy_kcal(pj, pmax)).collect();
         // the basin of each relaxed conformer, when the ensemble holds the heavy atoms
         let (mut labels_relaxed, mut changed) = (None, f64::NAN);
-        if ens.atoms.len() >= g.heavy.len() && g.tables.rings.iter().all(|rg| rg.atoms.iter().all(|a| ens.atoms.contains(a))) {
-            let pos: std::collections::HashMap<usize, usize> = ens.atoms.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        if ens.atoms.len() >= g.heavy.len()
+            && g.tables
+                .rings
+                .iter()
+                .all(|rg| rg.atoms.iter().all(|a| ens.atoms.contains(a)))
+        {
+            let pos: std::collections::HashMap<usize, usize> =
+                ens.atoms.iter().enumerate().map(|(i, &a)| (a, i)).collect();
             let relaxed: Vec<Vec<f64>> = (0..n)
                 .map(|i| {
                     let x = ens.conformer(i);
@@ -1088,7 +1221,10 @@ impl TreeModel {
                     let mut d = Vec::new();
                     for a in 0..cen.len() {
                         for b in a + 1..cen.len() {
-                            d.push(((0..3).map(|q| (cen[a][q] - cen[b][q]).powi(2)).sum::<f64>()).sqrt());
+                            d.push(
+                                ((0..3).map(|q| (cen[a][q] - cen[b][q]).powi(2)).sum::<f64>())
+                                    .sqrt(),
+                            );
                         }
                     }
                     d
@@ -1138,7 +1274,9 @@ mod tests {
         assert_eq!(nearest(170f64.to_radians(), &c), 1);
         // the cells meet halfway
         let arcs = cell_arcs(&c);
-        assert!((arcs[0].1 - arcs[1].0 - TWO_PI).abs() < 1e-9 || (arcs[1].0 - arcs[0].1).abs() < 1e-9);
+        assert!(
+            (arcs[0].1 - arcs[1].0 - TWO_PI).abs() < 1e-9 || (arcs[1].0 - arcs[0].1).abs() < 1e-9
+        );
         // a cell holding less than 3 % is not a cell
         let mut w = v.clone();
         w.extend(std::iter::repeat_n(60f64.to_radians(), 8));
@@ -1153,7 +1291,10 @@ mod tests {
         let want = [(wrap_mid - TWO_PI, -0.5), (-0.5, 1.75), (1.75, wrap_mid)];
         assert_eq!(arcs.len(), want.len());
         for (a, w) in arcs.iter().zip(&want) {
-            assert!((a.0 - w.0).abs() < 1e-12 && (a.1 - w.1).abs() < 1e-12, "{a:?} vs {w:?}");
+            assert!(
+                (a.0 - w.0).abs() < 1e-12 && (a.1 - w.1).abs() < 1e-12,
+                "{a:?} vs {w:?}"
+            );
         }
         assert!(cell_arcs(&[]).is_empty());
         assert_eq!(cell_arcs(&[0.3]), vec![(-PI, PI)]);
@@ -1168,7 +1309,13 @@ mod tests {
         let m = vm_mixture_arc_masses(&lg, 1, [-3.0, 7.5], &arcs, &gl);
         assert!(m[1] > 0.9999 && m[0] < 1e-6 && m[2] < 1e-6, "{m:?}");
         // a non-finite head gives NaN, not a mass
-        let bad = vm_mixture_arc_masses(&[f32::NEG_INFINITY, 0.0, 1.0, 1.0], 1, [-3.0, 7.5], &arcs, &gl);
+        let bad = vm_mixture_arc_masses(
+            &[f32::NEG_INFINITY, 0.0, 1.0, 1.0],
+            1,
+            [-3.0, 7.5],
+            &arcs,
+            &gl,
+        );
         assert!(bad.iter().all(|v| v.is_nan()));
     }
 
@@ -1186,12 +1333,16 @@ mod tests {
         // two components (weights 0.3 / 0.7 in logits), kappa e^2 and e^4
         let lg: Vec<f32> = vec![0.3f32.ln(), 0.7f32.ln(), 0.0, 1.0, 1.0, -1.0, 2.0, 4.0];
         let arcs = [(-PI, -1.0), (-1.0, 0.5), (0.5, 2.0), (2.0, PI)];
-        let tot: f64 = arcs.iter().map(|&(a, b)| vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], a, b, &gl)).sum();
+        let tot: f64 = arcs
+            .iter()
+            .map(|&(a, b)| vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], a, b, &gl))
+            .sum();
         assert!((tot - 1.0).abs() < 1e-6, "{tot}");
         assert_eq!(vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], -PI, PI, &gl), 1.0);
         // the arc across +-pi
         let across = vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], 2.0, PI + 1.0, &gl);
-        let split = vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], 2.0, PI, &gl) + vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], -PI, -PI + 1.0, &gl);
+        let split = vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], 2.0, PI, &gl)
+            + vm_mixture_arc_mass(&lg, 2, [-3.0, 7.5], -PI, -PI + 1.0, &gl);
         assert!((across - split).abs() < 1e-6, "{across} vs {split}");
     }
 
@@ -1208,7 +1359,10 @@ mod tests {
             (1.0, 2048.0, 5.268943970302255e-05, 0.002280000659206249),
         ] {
             let (l, h) = jeffreys_interval(c, n, 0.95);
-            assert!((l - lo).abs() < 1e-9 && (h - hi).abs() < 1e-9, "{c}/{n}: {l} {h} vs {lo} {hi}");
+            assert!(
+                (l - lo).abs() < 1e-9 && (h - hi).abs() < 1e-9,
+                "{c}/{n}: {l} {h} vs {lo} {hi}"
+            );
         }
         assert!((ln_gamma(5.0) - 24f64.ln()).abs() < 1e-12);
         assert!((ln_gamma(0.5) - PI.sqrt().ln()).abs() < 1e-12);
@@ -1228,7 +1382,10 @@ mod tests {
         let mut x = Vec::new();
         for c in [0.0, 10.0, 20.0] {
             for _ in 0..50 {
-                x.push(vec![c + rng.uniform_f64() - 0.5, c + rng.uniform_f64() - 0.5]);
+                x.push(vec![
+                    c + rng.uniform_f64() - 0.5,
+                    c + rng.uniform_f64() - 0.5,
+                ]);
             }
         }
         let (sb, lab) = ShapeBasins::fit(&x, 3, 0);

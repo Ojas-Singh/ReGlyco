@@ -1,9 +1,9 @@
-# GlycoFlow-Tree in `glycoflow-core`
+# GlycoFlow-AR in `glycoflow-core`
 
-`glycoflow_core::tree` samples conformers of a glycan from its GLYCAM sequence with GlycoFlow-Tree, the ensemble and probability model: an autoregressive model
+`glycoflow_core::tree` samples conformers of a glycan from its GLYCAM sequence with GlycoFlow-AR, the ensemble and probability model: an autoregressive model
 of the glycan's internal coordinates along its sugar tree. It is a port of `glycoflow/tree.py` and
 `glycoflow/tree_deploy.py` (mixture head only) and is tested against them. GlycoFlow, the guidable flow model used for fitting (`model`, `sampler`),
-is untouched; `ModelKind::of_json(glycoflow.json)` tells the two apart (`"kind": "tree"` is GlycoFlow-Tree, no `kind` is GlycoFlow).
+is untouched; `ModelKind::of_json(glycoflow.json)` tells the two apart (`"kind": "tree"` is GlycoFlow-AR, no `kind` is GlycoFlow-FM).
 In the GlycoFlow repository and its benchmarks the two are still called v9 (tree) and v8 (flow).
 
 ## What a conformer is
@@ -46,7 +46,7 @@ instead of the whole decoder, and the topology encoder runs once per glycan for 
 go through every matrix product together; every output element is the same sequence of operations whatever the batch, so
 a conformer's result does not depend on which others share its batch.
 
-## GlycoFlow-Tree v13 in the engine
+## GlycoFlow-AR v13 in the engine
 
 The v13 model (the preprint and release checkpoints of the final training, `--atom-graph --graph-dim 128 --graph-layers 6
 --no-res-tokens`) differs from the v9 release in three places, all of them in the files of the model directory and in
@@ -72,7 +72,7 @@ The v13 model (the preprint and release checkpoints of the final training, `--at
   A donor is a heavy O or N atom that carries a hydrogen in the built structure, so the structure must be built with its hydroxyl hydrogens
   (the v2 library does that).
 * **Flanking-angle table, format 2** (`flank.rs`). Every context also holds the mean bridge angle C1'-O-Cx (`bridge_mean`), which a sampler
-  without a bridge-angle slot (GlycoFlow) takes for its template (`FlankPlan::apply_bridge`; GlycoFlow-Tree samples the angle and does
+  without a bridge-angle slot (GlycoFlow-FM) takes for its template (`FlankPlan::apply_bridge`; GlycoFlow-AR samples the angle and does
   not use it), and the file holds the number of training glycans of every linkage type (`support`, the level-a counts): `link_support`
   returns, per sugar, the count, the label and the flag (`unseen` 0, `rare` below 5, `ok`; `unknown` for a linkage the table cannot match).
   A table is bound to its weights by `source.weights_sha256`. The reader still reads format 1.
@@ -131,7 +131,7 @@ snapshot: the bond angles that flank each glycosidic bridge are about 3 degrees 
 mean, and accumulated along the tree they are the largest part of what separates a rebuilt conformer from MD. With the table
 (`flank_table.json`, built from the 859 training glycans: 5,063 linkages, 2,684 contexts) those angles of the template are
 set, before sampling, to the mean of the linkage's context, and every slot value of the template is given back. The model
-with the table is GlycoFlow-Tree as released ("v9 release + flanking-angle table" in the GlycoFlow benchmarks), the Python `tree_generate.py --seq-template --flank`.
+with the table is GlycoFlow-AR as released ("v9 release + flanking-angle table" in the GlycoFlow benchmarks), the Python `tree_generate.py --seq-template --flank`.
 
 * The angles of a bridge (4 plus the chain atoms): x1, x2 at the anomeric carbon C1' (between the glycosidic O and its two
   ring neighbours, in atom-name order), one angle at each chain atom from the glycosidic O down to the acceptor's ring (a

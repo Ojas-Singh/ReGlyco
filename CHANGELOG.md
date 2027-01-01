@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### GlycoFlow-Tree v13 in `glycoflow-core`
+### GlycoFlow-AR v13 in `glycoflow-core`
 
 - The v13 model (atom-graph encoder, no residue tokens): a message-passing network over the bond graph (element, atom name, ring flag,
   tetrahedral tag of each sp3 carbon) computed once per glycan and injected at the sugar token, the two atoms of each glycosidic bond and

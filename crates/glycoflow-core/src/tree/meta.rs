@@ -353,10 +353,24 @@ impl TreeMeta {
             }
         }
         if let Some(r) = &m.relax {
-            let finite = [r.lr, r.w_rep, r.w_cent, r.cent_max, r.well, r.well_centre, r.well_width]
-                .iter()
-                .all(|v| v.is_finite() && *v >= 0.0);
-            if !finite || r.steps == 0 || (r.well > 0.0 && r.well_width <= 0.0) || r.contact_floors.values().any(|f| !f.is_finite() || *f <= 0.0) {
+            let finite = [
+                r.lr,
+                r.w_rep,
+                r.w_cent,
+                r.cent_max,
+                r.well,
+                r.well_centre,
+                r.well_width,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0);
+            if !finite
+                || r.steps == 0
+                || (r.well > 0.0 && r.well_width <= 0.0)
+                || r.contact_floors
+                    .values()
+                    .any(|f| !f.is_finite() || *f <= 0.0)
+            {
                 return Err(Error::Invalid(
                     "the relax block of glycoflow.json has a negative, non-finite or zero setting (steps, a well without a width, a floor)".into(),
                 ));
@@ -367,13 +381,24 @@ impl TreeMeta {
                     "the shape-preserving relaxation needs the legacy repulsion to reach pairs four bonds apart (polish.repel_bonds <= 4)".into(),
                 ));
             }
-            if r.well > 0.0 && !(r.well_width >= 1e-3 && r.well_width <= 10.0 && r.well <= 1e6 && r.well_centre <= 50.0) {
+            if r.well > 0.0
+                && !(r.well_width >= 1e-3
+                    && r.well_width <= 10.0
+                    && r.well <= 1e6
+                    && r.well_centre <= 50.0)
+            {
                 return Err(Error::Invalid(
                     "the well of the relax block needs a width of 1e-3 to 10 A, a depth up to 1e6 and a centre up to 50 A".into(),
                 ));
             }
-            if let Some(bad) = r.contact_floors.keys().find(|k| !["CC", "CP", "DD", "DA", "AA"].contains(&k.as_str())) {
-                return Err(Error::Invalid(format!("the relax block has a floor for an unknown pair class {bad:?}")));
+            if let Some(bad) = r
+                .contact_floors
+                .keys()
+                .find(|k| !["CC", "CP", "DD", "DA", "AA"].contains(&k.as_str()))
+            {
+                return Err(Error::Invalid(format!(
+                    "the relax block has a floor for an unknown pair class {bad:?}"
+                )));
             }
         }
         if m.config.head != "mixture" {

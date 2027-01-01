@@ -16,7 +16,7 @@
 
 use super::meta::TreeConfig;
 use super::net::Weights;
-use super::nn::{silu, Ln, Lin};
+use super::nn::{silu, Lin, Ln};
 use crate::error::Result;
 
 struct GraphLayer {

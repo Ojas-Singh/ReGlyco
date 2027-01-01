@@ -319,7 +319,8 @@ pub(crate) fn place(
         let cg = ln_lin(&net.ctx_ln, &net.ctx, &gq, b);
         if let Some(c) = ctx_out.as_deref_mut() {
             for bi in 0..b {
-                c[(bi * r + k) * dh..(bi * r + k + 1) * dh].copy_from_slice(&cg[bi * dh..(bi + 1) * dh]);
+                c[(bi * r + k) * dh..(bi * r + k + 1) * dh]
+                    .copy_from_slice(&cg[bi * dh..(bi + 1) * dh]);
             }
         }
         let used = t.used[k];
@@ -535,7 +536,10 @@ pub(crate) fn slot_chain(
         let mut x = cg.to_vec();
         for bi in 0..rows {
             add_into(&mut x[bi * dh..(bi + 1) * dh], sid);
-            add_into(&mut x[bi * dh..(bi + 1) * dh], &prev[bi * dh..(bi + 1) * dh]);
+            add_into(
+                &mut x[bi * dh..(bi + 1) * dh],
+                &prev[bi * dh..(bi + 1) * dh],
+            );
         }
         for (s, blk) in net.slot_blocks.iter().enumerate() {
             let nq = blk.nq.apply(&x, rows);

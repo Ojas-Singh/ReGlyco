@@ -143,14 +143,16 @@ impl RelaxPairs {
         let mut k = 0usize;
         for i in 0..nh {
             for j in i + 1..nh {
-                let in_repel = k < repel.len() && repel[k].0 as usize == i && repel[k].1 as usize == j;
+                let in_repel =
+                    k < repel.len() && repel[k].0 as usize == i && repel[k].1 as usize == j;
                 let idx = k;
                 if in_repel {
                     k += 1;
                 }
                 let (hi, hj) = (heavy[i], heavy[j]);
                 let td = topology.topo_dist[hi * n + hj];
-                if td < 4 || res_ids[hi] == res_ids[hj] || sep(res_ids[hi], res_ids[hj]) < r.min_sep {
+                if td < 4 || res_ids[hi] == res_ids[hj] || sep(res_ids[hi], res_ids[hj]) < r.min_sep
+                {
                     continue;
                 }
                 // class: CC, CP, DD, DA, AA or other; the donor-involving O / N pairs are the well's
@@ -232,7 +234,10 @@ fn residue_separation(res_ids: &[i64], bonds: &[[usize; 2]]) -> impl Fn(i64, i64
         }
     }
     move |a: i64, b: i64| {
-        let (i, j) = (ids.binary_search(&a).unwrap(), ids.binary_search(&b).unwrap());
+        let (i, j) = (
+            ids.binary_search(&a).unwrap(),
+            ids.binary_search(&b).unwrap(),
+        );
         sep[i * nr + j]
     }
 }
@@ -290,8 +295,12 @@ fn shape_pairs<'a>(p: &'a RelaxPairs, r: &ShapeRelax) -> Result<&'a ShapePairs> 
             "the pairs were built for other contact settings (floors, min_sep, well)".into(),
         ));
     }
-    if r.well > 0.0 && !(r.well_width >= 1e-3 && r.well_width.is_finite() && r.well_centre.is_finite()) {
-        return Err(Error::Invalid("the well needs a finite centre and a width of at least 1e-3".into()));
+    if r.well > 0.0
+        && !(r.well_width >= 1e-3 && r.well_width.is_finite() && r.well_centre.is_finite())
+    {
+        return Err(Error::Invalid(
+            "the well needs a finite centre and a width of at least 1e-3".into(),
+        ));
     }
     Ok(sp)
 }
@@ -303,7 +312,11 @@ fn shape_pairs<'a>(p: &'a RelaxPairs, r: &ShapeRelax) -> Result<&'a ShapePairs> 
 pub fn relax_shape(p: &RelaxPairs, x: &mut [P3], steps: usize, r: &ShapeRelax) -> Result<usize> {
     let sp = shape_pairs(p, r)?;
     if x.len() != p.n_heavy {
-        return Err(Error::Invalid(format!("relax_shape: {} heavy atoms given, {} expected", x.len(), p.n_heavy)));
+        return Err(Error::Invalid(format!(
+            "relax_shape: {} heavy atoms given, {} expected",
+            x.len(),
+            p.n_heavy
+        )));
     }
     Ok(relax_with(
         p,
@@ -366,7 +379,12 @@ pub fn relax_shape_energy(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -
 
 /// Gradient of the shape-preserving objective at `y` (rest lengths and ring-centroid distances of the input `x0`), every term over
 /// every pair (no neighbour list): what the optimiser's analytic gradient is checked against.
-pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax) -> Result<Vec<P3>> {
+pub fn relax_shape_gradient(
+    p: &RelaxPairs,
+    x0: &[P3],
+    y: &[P3],
+    r: &ShapeRelax,
+) -> Result<Vec<P3>> {
     let sp = shape_pairs(p, r)?;
     let d_ref = rest_lengths(p, x0);
     let mut g = vec![[0f32; 3]; y.len()];
@@ -394,7 +412,11 @@ pub fn relax_shape_gradient(p: &RelaxPairs, x0: &[P3], y: &[P3], r: &ShapeRelax)
         let d = dist(y[i as usize], y[j as usize]);
         if d > 0.0 && d < well_cutoff(r) {
             let u = (d - r.well_centre) / r.well_width;
-            pair(i as usize, j as usize, r.well * (-0.5 * u * u).exp() * u / r.well_width / d);
+            pair(
+                i as usize,
+                j as usize,
+                r.well * (-0.5 * u * u).exp() * u / r.well_width / d,
+            );
         }
     }
     if r.w_cent > 0.0 && sp.rings.len() >= 2 {
@@ -536,7 +558,9 @@ fn relax_with(
                     let d = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
                     if d > 0.0 {
                         let f = 2.0 * sh.cfg.w_cent * (d - d0) / d;
-                        for (ring, sign) in [(&sh.pairs.rings[i], 1.0f32), (&sh.pairs.rings[j], -1.0)] {
+                        for (ring, sign) in
+                            [(&sh.pairs.rings[i], 1.0f32), (&sh.pairs.rings[j], -1.0)]
+                        {
                             let share = sign * f / ring.len() as f32;
                             for &a in ring {
                                 for k in 0..3 {

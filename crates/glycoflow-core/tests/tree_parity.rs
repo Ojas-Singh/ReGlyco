@@ -35,7 +35,8 @@ fn cases() -> Vec<String> {
         .expect("the fixtures directory")
         .filter_map(|e| {
             let p = e.ok()?.path();
-            (p.extension()? == "safetensors").then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
+            (p.extension()? == "safetensors")
+                .then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
         })
         .collect();
     v.sort();
@@ -327,7 +328,11 @@ fn encoder_matches_python() {
             .chain(fx.f32("enc_z").iter())
             .fold(0f32, |a, x| a.max(x.abs()));
         let eh = if fx.arrays.contains_key("enc_hg") {
-            assert_eq!(g.enc.atom_states.len(), fx.f32("enc_hg").len(), "{name}: atom states");
+            assert_eq!(
+                g.enc.atom_states.len(),
+                fx.f32("enc_hg").len(),
+                "{name}: atom states"
+            );
             max_abs(&g.enc.atom_states, &fx.f32("enc_hg"))
         } else {
             0.0
@@ -1083,16 +1088,30 @@ fn shape_pairs_match_python() {
             return skip_unless_required("the model has no shape-preserving settings");
         };
         let pairs = |v: &[(u32, u32, f32)]| -> Vec<i64> {
-            v.iter().flat_map(|&(i, j, _)| [i as i64, j as i64]).collect()
+            v.iter()
+                .flat_map(|&(i, j, _)| [i as i64, j as i64])
+                .collect()
         };
-        assert_eq!(pairs(&g.pairs.local), fx.i64("r5_local"), "{name}: restrained pairs");
-        assert_eq!(pairs(&sp.repel), fx.i64("r5_repel"), "{name}: repelled pairs");
+        assert_eq!(
+            pairs(&g.pairs.local),
+            fx.i64("r5_local"),
+            "{name}: restrained pairs"
+        );
+        assert_eq!(
+            pairs(&sp.repel),
+            fx.i64("r5_repel"),
+            "{name}: repelled pairs"
+        );
         let w: Vec<f32> = g.pairs.local.iter().map(|p| p.2).collect();
         assert_eq!(w, fx.f32("r5_w"), "{name}: weights");
         let floors: Vec<f32> = sp.repel.iter().map(|p| p.2).collect();
         let e_floor = max_abs(&floors, &fx.f32("r5_floor"));
         assert!(e_floor < 1e-6, "{name}: typed floors differ by {e_floor}");
-        let well: Vec<i64> = sp.well.iter().flat_map(|&(i, j)| [i as i64, j as i64]).collect();
+        let well: Vec<i64> = sp
+            .well
+            .iter()
+            .flat_map(|&(i, j)| [i as i64, j as i64])
+            .collect();
         assert_eq!(well, fx.i64("r5_well"), "{name}: well pairs");
         let mut rings = Vec::new();
         for r in &sp.rings {
@@ -1117,7 +1136,9 @@ fn shape_pairs_match_python() {
         checked += 1;
     }
     if checked == 0 {
-        skip_unless_required("no fixture has the shape-preserving relaxation (export with the v13 exporter)");
+        skip_unless_required(
+            "no fixture has the shape-preserving relaxation (export with the v13 exporter)",
+        );
     }
 }
 
@@ -1140,10 +1161,21 @@ fn shape_pairs_are_bound_to_their_settings() {
     other.contact_floors.insert("CC".into(), 3.5);
     assert!(relax_shape(&g.pairs, &mut x, 2, &other).is_err());
     // the legacy pairs are for the legacy relaxation only
-    let legacy = RelaxPairs::new(&g.glycan.topology, &g.glycan.res_ids, &g.glycan.elements, &g.heavy, &m.meta().polish);
+    let legacy = RelaxPairs::new(
+        &g.glycan.topology,
+        &g.glycan.res_ids,
+        &g.glycan.elements,
+        &g.heavy,
+        &m.meta().polish,
+    );
     assert!(relax_shape(&legacy, &mut x, 2, r).is_err());
     // a model without the shape-preserving settings refuses the mode
-    assert!(model().relax_as(&g, &mut g.template.clone(), 1, RelaxMode::Shape).is_ok() == model().meta().relax.is_some());
+    assert!(
+        model()
+            .relax_as(&g, &mut g.template.clone(), 1, RelaxMode::Shape)
+            .is_ok()
+            == model().meta().relax.is_some()
+    );
     // an exact number of steps: zero steps change nothing
     let before = x.clone();
     relax_shape(&g.pairs, &mut x, 0, r).unwrap();
@@ -1168,7 +1200,8 @@ fn shape_relaxation_matches_python() {
         let nh = g.heavy.len();
         let xin = fx.p3("po_in");
         let sc = xin.len() / nh;
-        let (e_in_py, e_out5_py, e_out_py) = (fx.f32("r5_e_in"), fx.f32("r5_e_out5"), fx.f32("r5_e_out"));
+        let (e_in_py, e_out5_py, e_out_py) =
+            (fx.f32("r5_e_in"), fx.f32("r5_e_out5"), fx.f32("r5_e_out"));
         let (py_out5, py_out) = (fx.p3("r5_out5"), fx.p3("r5_out"));
         let (mut d5, mut e_rel_in, mut e_rel5) = (0f32, 0f32, 0f32);
         let (mut e_rs, mut e_ps) = (0f32, 0f32);
@@ -1177,7 +1210,8 @@ fn shape_relaxation_matches_python() {
         for k in 0..sc {
             let x0 = &xin[k * nh..(k + 1) * nh];
             e_rel_in = e_rel_in.max(
-                (relax_shape_energy(&g.pairs, x0, x0, r).unwrap() - e_in_py[k]).abs() / e_in_py[k].abs().max(1e-3),
+                (relax_shape_energy(&g.pairs, x0, x0, r).unwrap() - e_in_py[k]).abs()
+                    / e_in_py[k].abs().max(1e-3),
             );
             let mut y5 = x0.to_vec();
             relax_shape(&g.pairs, &mut y5, 5, r).unwrap();
@@ -1192,7 +1226,8 @@ fn shape_relaxation_matches_python() {
             n_atoms += 1;
             if dk <= 1e-4 {
                 e_rel5 = e_rel5.max(
-                    (relax_shape_energy(&g.pairs, x0, &y5, r).unwrap() - e_out5_py[k]).abs() / e_out5_py[k].abs().max(1e-3),
+                    (relax_shape_energy(&g.pairs, x0, &y5, r).unwrap() - e_out5_py[k]).abs()
+                        / e_out5_py[k].abs().max(1e-3),
                 );
             }
             // the analytic gradient against autograd, at the input, after 5 steps (Python's) and after 600 steps (Python's)
@@ -1239,8 +1274,11 @@ fn shape_relaxation_matches_python() {
                 for j in i + 1..sp.rings.len() {
                     let d0 = dist3(cen(x0, &sp.rings[i]), cen(x0, &sp.rings[j]));
                     if d0 < r.cent_max {
-                        dcent = dcent.max((dist3(cen(&y, &sp.rings[i]), cen(&y, &sp.rings[j])) - d0).abs());
-                        dx_py = dx_py.max((dist3(cen(pyk, &sp.rings[i]), cen(pyk, &sp.rings[j])) - d0).abs());
+                        dcent = dcent
+                            .max((dist3(cen(&y, &sp.rings[i]), cen(&y, &sp.rings[j])) - d0).abs());
+                        dx_py = dx_py.max(
+                            (dist3(cen(pyk, &sp.rings[i]), cen(pyk, &sp.rings[j])) - d0).abs(),
+                        );
                     }
                 }
             }
@@ -1267,9 +1305,18 @@ fn shape_relaxation_matches_python() {
             so_rs.0,
             so_rs.1
         );
-        assert!(dgrad < 2e-4, "{name}: the analytic gradient differs from autograd by {dgrad} (relative)");
-        assert!(d5 < 0.1, "{name}: 5 steps of the shape-preserving relaxation differ from Python by {d5} A");
-        assert!(n_off * 3 <= n_atoms * 2, "{name}: {n_off} of {n_atoms} conformers differ from Python after 5 steps");
+        assert!(
+            dgrad < 2e-4,
+            "{name}: the analytic gradient differs from autograd by {dgrad} (relative)"
+        );
+        assert!(
+            d5 < 0.1,
+            "{name}: 5 steps of the shape-preserving relaxation differ from Python by {d5} A"
+        );
+        assert!(
+            n_off * 3 <= n_atoms * 2,
+            "{name}: {n_off} of {n_atoms} conformers differ from Python after 5 steps"
+        );
         assert!(e_rel_in < 1e-3, "{name}: objective of the input");
         assert!(e_rel5 < 1e-3, "{name}: objective after 5 steps");
         assert!(
@@ -1305,7 +1352,10 @@ fn shape_relaxation_leaves_no_more_rejected_conformers_than_python() {
         let checker = Checker::new(&g.glycan.topology, &g.glycan.elements, &g.template);
         let rejected = |x: &[[f32; 3]]| -> f32 {
             let b = x.len() / n;
-            (0..b).filter(|&k| !checker.check(&x[k * n..(k + 1) * n]).valid()).count() as f32 / b as f32
+            (0..b)
+                .filter(|&k| !checker.check(&x[k * n..(k + 1) * n]).valid())
+                .count() as f32
+                / b as f32
         };
         let x_in = fx.p3("sv_x");
         let b = x_in.len() / n;
@@ -1319,14 +1369,24 @@ fn shape_relaxation_leaves_no_more_rejected_conformers_than_python() {
         }
         let rej = rejected(&out_h);
         println!("{name:20} 600 steps R5, rejected by the validity check: python {py:.3} rust {rej:.3} (legacy 300 steps in python: {:.3})", fx.f32("sv_rejected")[2]);
-        assert!(rej <= py + 2.0 / b as f32 + 1e-6, "{name}: rust rejects {rej}, python {py}");
+        assert!(
+            rej <= py + 2.0 / b as f32 + 1e-6,
+            "{name}: rust rejects {rej}, python {py}"
+        );
         rust_total += rej * b as f32;
         py_total += py * b as f32;
         count += b as f32;
         let _ = r;
     }
-    println!("all glycans: rejected {:.4} (rust) against {:.4} (python)", rust_total / count, py_total / count);
-    assert!(rust_total <= py_total + 0.005 * count, "rust rejects more conformers than python overall");
+    println!(
+        "all glycans: rejected {:.4} (rust) against {:.4} (python)",
+        rust_total / count,
+        py_total / count
+    );
+    assert!(
+        rust_total <= py_total + 0.005 * count,
+        "rust rejects more conformers than python overall"
+    );
 }
 
 #[test]
@@ -1354,11 +1414,20 @@ fn shape_ensemble_statistics_match_python() {
                 null.push(c(&rust[i], &rust[j]));
             }
         }
-        let cross: Vec<_> = rust.iter().flat_map(|r| py.iter().map(move |p| (r, p))).map(|(r, p)| c(r, p)).collect();
+        let cross: Vec<_> = rust
+            .iter()
+            .flat_map(|r| py.iter().map(move |p| (r, p)))
+            .map(|(r, p)| c(r, p))
+            .collect();
         let pp = c(&py[0], &py[1]);
-        let pick = |v: &[(f64, f64, f64)], f: fn(&(f64, f64, f64)) -> f64| v.iter().map(f).collect::<Vec<_>>();
+        let pick = |v: &[(f64, f64, f64)], f: fn(&(f64, f64, f64)) -> f64| {
+            v.iter().map(f).collect::<Vec<_>>()
+        };
         for (what, f) in [
-            ("torsion W1 (deg)", (|x: &(f64, f64, f64)| x.0) as fn(&(f64, f64, f64)) -> f64),
+            (
+                "torsion W1 (deg)",
+                (|x: &(f64, f64, f64)| x.0) as fn(&(f64, f64, f64)) -> f64,
+            ),
             ("angle/pucker W1 (std)", |x| x.1),
             ("linkage-state TV", |x| x.2),
         ] {
@@ -1369,7 +1438,10 @@ fn shape_ensemble_statistics_match_python() {
                 pick(&null, f).iter().cloned().fold(0.0, f64::max),
                 f(&pp)
             );
-            assert!(cm < nm + 2.0 * ns + 1e-9, "{name}: {what}: rust-python {cm} against rust-rust {nm} +- {ns}");
+            assert!(
+                cm < nm + 2.0 * ns + 1e-9,
+                "{name}: {what}: rust-python {cm} against rust-rust {nm} +- {ns}"
+            );
         }
     }
 }
@@ -1390,7 +1462,10 @@ fn flank_template_and_bridge_means_match_python() {
     let Some(table) = flank_table() else {
         return skip_unless_required("no flank_table.json in the model directory");
     };
-    assert!(table.has_bridge_means(), "the table has no bridge-angle means");
+    assert!(
+        table.has_bridge_means(),
+        "the table has no bridge-angle means"
+    );
     let mut checked = 0;
     for name in cases() {
         let fx = Fixture::load(&name);
@@ -1400,7 +1475,10 @@ fn flank_template_and_bridge_means_match_python() {
         let g = m.prepare_with(&built(&fx), false).unwrap();
         let plan = glycoflow_core::tree::FlankPlan::new(&g.glycan, &g.tables, &table).unwrap();
         let plain = g.template.clone();
-        assert!(max_dist(&plain, &fx.p3("fl_plain")) < 1e-4, "{name}: the plain template");
+        assert!(
+            max_dist(&plain, &fx.p3("fl_plain")) < 1e-4,
+            "{name}: the plain template"
+        );
         let flank = plan.apply_f32(&g.tables, &plain);
         let e_flank = max_dist(&flank, &fx.p3("fl_flank"));
         let mut e_bridge = 0f32;
@@ -1409,10 +1487,16 @@ fn flank_template_and_bridge_means_match_python() {
             e_bridge = max_dist(&bridge, &fx.p3("fl_bridge"));
             let moved = max_dist(&bridge, &flank);
             println!("{name:20} the bridge means move the template by up to {moved:.3} A beyond the flanking angles");
-            assert!(e_bridge < 1e-4, "{name}: bridge-mean template differs by {e_bridge}");
+            assert!(
+                e_bridge < 1e-4,
+                "{name}: bridge-mean template differs by {e_bridge}"
+            );
         }
         println!("{name:20} {} linkages set; template after the table: max |dx| {e_flank:.1e} A; with the bridge means {e_bridge:.1e} A", plan.n_set());
-        assert!(e_flank < 1e-4, "{name}: flanked template differs by {e_flank}");
+        assert!(
+            e_flank < 1e-4,
+            "{name}: flanked template differs by {e_flank}"
+        );
         checked += 1;
     }
     if checked == 0 {
@@ -1445,14 +1529,25 @@ fn support_counts_match_python() {
                 continue;
             }
             let w = &want[s.to_string()];
-            assert_eq!(w[1].as_str().unwrap(), sp.label, "{name}: label of sugar {s}");
-            assert_eq!(w[2].as_str().unwrap(), sp.flag.as_str(), "{name}: flag of sugar {s}");
+            assert_eq!(
+                w[1].as_str().unwrap(),
+                sp.label,
+                "{name}: label of sugar {s}"
+            );
+            assert_eq!(
+                w[2].as_str().unwrap(),
+                sp.flag.as_str(),
+                "{name}: flag of sugar {s}"
+            );
             unseen += (sp.count == 0) as usize;
             rare += (sp.flag == glycoflow_core::tree::Support::Rare) as usize;
         }
         println!(
             "{name:20} support {:?}",
-            sup.iter().skip(1).map(|s| (s.count, s.flag.as_str())).collect::<Vec<_>>()
+            sup.iter()
+                .skip(1)
+                .map(|s| (s.count, s.flag.as_str()))
+                .collect::<Vec<_>>()
         );
         checked += 1;
     }
@@ -1489,13 +1584,29 @@ fn log_q_matches_python() {
             let got: f64 = -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>();
             let d = (got - want[k] as f64).abs();
             worst = worst.max(d / (want[k].abs() as f64).max(1.0));
-            assert!(d < 5e-3 * (1.0 + want[k].abs() as f64 * 1e-2), "{name}: log q {got} against {}", want[k]);
+            assert!(
+                d < 5e-3 * (1.0 + want[k].abs() as f64 * 1e-2),
+                "{name}: log q {got} against {}",
+                want[k]
+            );
             for s in 0..r {
-                let gs: f64 = -nll[(k * r + s) * v..(k * r + s + 1) * v].iter().sum::<f64>();
-                assert!((gs - want_sugar[k * r + s] as f64).abs() < 2e-3, "{name}: log q of sugar {s}: {gs} against {}", want_sugar[k * r + s]);
+                let gs: f64 = -nll[(k * r + s) * v..(k * r + s + 1) * v]
+                    .iter()
+                    .sum::<f64>();
+                assert!(
+                    (gs - want_sugar[k * r + s] as f64).abs() < 2e-3,
+                    "{name}: log q of sugar {s}: {gs} against {}",
+                    want_sugar[k * r + s]
+                );
             }
         }
-        println!("{name:20} log q of {b} recorded draws: {:?} (python {:?})", (0..b).map(|k| -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>()).collect::<Vec<_>>(), want);
+        println!(
+            "{name:20} log q of {b} recorded draws: {:?} (python {:?})",
+            (0..b)
+                .map(|k| -nll[k * r * v..(k + 1) * r * v].iter().sum::<f64>())
+                .collect::<Vec<_>>(),
+            want
+        );
         checked += 1;
     }
     println!("largest relative difference of log q {worst:.1e}");
@@ -1511,7 +1622,15 @@ fn the_sampler_reports_the_log_q_of_its_draws() {
     let fx = Fixture::load("core_man3");
     let g = m.prepare(&built(&fx)).unwrap();
     let ens = m
-        .sample_prepared(&g, 24, 11, &TreeOptions { polish: false, ..Default::default() })
+        .sample_prepared(
+            &g,
+            24,
+            11,
+            &TreeOptions {
+                polish: false,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let nll = m.slot_nll(&g, &g.tables.order, &ens.values).unwrap();
     let (r, v) = (g.tables.n_sugars, g.tables.n_slots);
@@ -1585,7 +1704,11 @@ fn w1_scalar(a: &[f32], b: &[f32]) -> f64 {
     let (mut a, mut b) = (a.to_vec(), b.to_vec());
     a.sort_by(|x, y| x.partial_cmp(y).unwrap());
     b.sort_by(|x, y| x.partial_cmp(y).unwrap());
-    a.iter().zip(&b).map(|(x, y)| (x - y).abs() as f64).sum::<f64>() / a.len() as f64
+    a.iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).abs() as f64)
+        .sum::<f64>()
+        / a.len() as f64
 }
 
 /// (mean over sugar pairs of the W1 of the ring-centroid distance, W1 of the radius of gyration), in A, of two ensembles.
@@ -1614,7 +1737,12 @@ fn ensemble_shape_against_python(m: &TreeModel, key: &str, what: &str) {
         let np = ns * (ns - 1) / 2;
         let py: Vec<(Vec<f32>, Vec<f32>)> = ["a", "b"]
             .iter()
-            .map(|t| (fx.f32(&format!("ens_{t}_{key}_cd")), fx.f32(&format!("ens_{t}_{key}_rg"))))
+            .map(|t| {
+                (
+                    fx.f32(&format!("ens_{t}_{key}_cd")),
+                    fx.f32(&format!("ens_{t}_{key}_rg")),
+                )
+            })
             .collect();
         let o = TreeOptions {
             hydrogens: true,
@@ -1636,7 +1764,10 @@ fn ensemble_shape_against_python(m: &TreeModel, key: &str, what: &str) {
             .collect();
         let pp = shape_w1(np, &py[0], &py[1]);
         for (label, f) in [
-            ("ring-centroid distance W1 (A)", (|x: &(f64, f64)| x.0) as fn(&(f64, f64)) -> f64),
+            (
+                "ring-centroid distance W1 (A)",
+                (|x: &(f64, f64)| x.0) as fn(&(f64, f64)) -> f64,
+            ),
             ("radius of gyration W1 (A)", |x| x.1),
         ] {
             let nv: Vec<f64> = null.iter().map(f).collect();
@@ -1647,12 +1778,17 @@ fn ensemble_shape_against_python(m: &TreeModel, key: &str, what: &str) {
                 nv.iter().cloned().fold(0.0, f64::max),
                 f(&pp)
             );
-            assert!(cm < nm + 2.0 * nsd + 1e-9, "{name}: {label}: rust-python {cm} against rust-rust {nm} +- {nsd}");
+            assert!(
+                cm < nm + 2.0 * nsd + 1e-9,
+                "{name}: {label}: rust-python {cm} against rust-rust {nm} +- {nsd}"
+            );
         }
         checked += 1;
     }
     if checked == 0 {
-        skip_unless_required(&format!("no fixture has the shape features of {what} ensembles"));
+        skip_unless_required(&format!(
+            "no fixture has the shape features of {what} ensembles"
+        ));
     }
 }
 
@@ -1679,14 +1815,18 @@ fn pop_cases() -> Vec<String> {
     let mut v: Vec<String> = rd
         .filter_map(|e| {
             let p = e.ok()?.path();
-            (p.extension()? == "safetensors").then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
+            (p.extension()? == "safetensors")
+                .then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
         })
         .collect();
     v.sort();
     v
 }
 
-fn draws_of(g: &glycoflow_core::tree::TreeGlycan, vals: Vec<f32>) -> glycoflow_core::tree::TreeEnsemble {
+fn draws_of(
+    g: &glycoflow_core::tree::TreeGlycan,
+    vals: Vec<f32>,
+) -> glycoflow_core::tree::TreeEnsemble {
     let (r, v) = (g.tables.n_sugars, g.tables.n_slots);
     glycoflow_core::tree::TreeEnsemble {
         start: 0,
@@ -1725,11 +1865,20 @@ fn populations_match_python() {
         let g = m_pop.prepare_with(&built(&fx), false).unwrap();
         let vals = fx.f32("pop_vals");
         let n = vals.len() / (g.tables.n_sugars * g.tables.n_slots);
-        assert_eq!(g.tables.order, order_of(&fx.usizes("pop_rank")), "{name}: placement order");
+        assert_eq!(
+            g.tables.order,
+            order_of(&fx.usizes("pop_rank")),
+            "{name}: placement order"
+        );
         // the partition: centres equal to Python's
         let part = LinkagePartition::from_values(&g, &vals);
         let want: serde_json::Value = serde_json::from_str(&fx.meta["linkages"]).unwrap();
-        let sugars: Vec<usize> = want["sugars"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect();
+        let sugars: Vec<usize> = want["sugars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
         assert_eq!(part.sugars, sugars, "{name}: linkage sugars");
         for l in 0..part.sugars.len() {
             for j in 0..part.centres[l].len() {
@@ -1737,9 +1886,15 @@ fn populations_match_python() {
                     let (shape, dt, b) = &fx.arrays[&format!("pop_centres_{l}_{j}")];
                     assert_eq!(*dt, Dtype::F64);
                     let _ = shape;
-                    b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
+                    b.chunks_exact(8)
+                        .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+                        .collect()
                 };
-                assert_eq!(part.centres[l][j].len(), py.len(), "{name}: cells of torsion {j} of linkage {l}");
+                assert_eq!(
+                    part.centres[l][j].len(),
+                    py.len(),
+                    "{name}: cells of torsion {j} of linkage {l}"
+                );
                 for (a, b) in part.centres[l][j].iter().zip(&py) {
                     worst_c = worst_c.max((a - b).abs());
                 }
@@ -1748,7 +1903,9 @@ fn populations_match_python() {
         let f64s = |k: &str| -> Vec<f64> {
             let (_, dt, b) = &fx.arrays[k];
             assert_eq!(*dt, Dtype::F64, "{k}");
-            b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
+            b.chunks_exact(8)
+                .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+                .collect()
         };
         // RB over the last torsion (deterministic), nested RB (statistics), counting
         let rb0 = m_pop.state_masses(&g, &vals, &part, 0, 1).unwrap();
@@ -1757,7 +1914,10 @@ fn populations_match_python() {
         for l in 0..part.sugars.len() {
             let k = part.n_states()[l];
             let py0 = f64s(&format!("pop_rb0_{l}"));
-            let (py8m, py8s) = (f64s(&format!("pop_rb8_mean_{l}")), f64s(&format!("pop_rb8_sd_{l}")));
+            let (py8m, py8s) = (
+                f64s(&format!("pop_rb8_mean_{l}")),
+                f64s(&format!("pop_rb8_sd_{l}")),
+            );
             let cnt = f64s(&format!("pop_cnt_{l}"));
             for i in 0..n {
                 for c in 0..k {
@@ -1772,17 +1932,43 @@ fn populations_match_python() {
                 // differ by sampling noise of the re-draws only (se of one is sd / sqrt(n); two independent re-draw sets)
                 let se = py8s[c].max(1e-12) / (n as f64).sqrt();
                 let d = (mean(&rb8[l]) - py8m[c]).abs();
-                assert!(d < 6.0 * se * 1.5 + 2e-3, "{name} linkage {l} state {c}: nested RB mean {} against python {} (se {se})", mean(&rb8[l]), py8m[c]);
+                assert!(
+                    d < 6.0 * se * 1.5 + 2e-3,
+                    "{name} linkage {l} state {c}: nested RB mean {} against python {} (se {se})",
+                    mean(&rb8[l]),
+                    py8m[c]
+                );
                 worst_rb8 = worst_rb8.max(d / se.max(1e-6));
             }
         }
         // the whole analysis through the API
         let ens = draws_of(&g, vals.clone());
-        let pops = m_pop.populations(&g, &ens, &PopulationOptions { seed: 7, ..Default::default() }, None, None).unwrap();
+        let pops = m_pop
+            .populations(
+                &g,
+                &ens,
+                &PopulationOptions {
+                    seed: 7,
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
         for lp in &pops.linkages {
             let s: f64 = lp.p.iter().sum();
-            assert!((s - 1.0).abs() < 1e-3, "{name}: the state probabilities of a linkage add up to {s}");
-            assert!(lp.lo.iter().zip(&lp.p).zip(&lp.hi).all(|((l, p), h)| l <= p && p <= h), "{name}: intervals around the estimates");
+            assert!(
+                (s - 1.0).abs() < 1e-3,
+                "{name}: the state probabilities of a linkage add up to {s}"
+            );
+            assert!(
+                lp.lo
+                    .iter()
+                    .zip(&lp.p)
+                    .zip(&lp.hi)
+                    .all(|((l, p), h)| l <= p && p <= h),
+                "{name}: intervals around the estimates"
+            );
         }
         // shape basins: the same ring-centroid distances as Python; the k-means populations (sorted) are those of Python's, up to the
         // clustering's random seeding (a different, equally valid local optimum may split a continuum differently)
@@ -1790,20 +1976,49 @@ fn populations_match_python() {
         let np = feats.len() / n;
         let rust_feats: Vec<f64> = (0..n)
             .flat_map(|i| {
-                let x = m_pop.rebuild(&g, &vals[i * g.tables.n_sugars * g.tables.n_slots..(i + 1) * g.tables.n_sugars * g.tables.n_slots]);
-                let cen: Vec<[f64; 3]> = g.tables.rings.iter().map(|r| {
-                    let mut c = [0f64; 3];
-                    for &a in &r.atoms { for q in 0..3 { c[q] += x[a][q] as f64 / r.atoms.len() as f64; } }
-                    c
-                }).collect();
+                let x = m_pop.rebuild(
+                    &g,
+                    &vals[i * g.tables.n_sugars * g.tables.n_slots
+                        ..(i + 1) * g.tables.n_sugars * g.tables.n_slots],
+                );
+                let cen: Vec<[f64; 3]> = g
+                    .tables
+                    .rings
+                    .iter()
+                    .map(|r| {
+                        let mut c = [0f64; 3];
+                        for &a in &r.atoms {
+                            for q in 0..3 {
+                                c[q] += x[a][q] as f64 / r.atoms.len() as f64;
+                            }
+                        }
+                        c
+                    })
+                    .collect();
                 let mut d = Vec::new();
-                for a in 0..cen.len() { for b in a + 1..cen.len() { d.push((0..3).map(|q| (cen[a][q] - cen[b][q]).powi(2)).sum::<f64>().sqrt()); } }
+                for a in 0..cen.len() {
+                    for b in a + 1..cen.len() {
+                        d.push(
+                            (0..3)
+                                .map(|q| (cen[a][q] - cen[b][q]).powi(2))
+                                .sum::<f64>()
+                                .sqrt(),
+                        );
+                    }
+                }
                 d
             })
             .collect();
         assert_eq!(rust_feats.len(), feats.len());
-        let dfeat = rust_feats.iter().zip(&feats).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        assert!(dfeat < 2e-3, "{name}: ring-centroid distances differ by {dfeat} A");
+        let dfeat = rust_feats
+            .iter()
+            .zip(&feats)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            dfeat < 2e-3,
+            "{name}: ring-centroid distances differ by {dfeat} A"
+        );
         let mut psort = pops.shape.p.clone();
         psort.sort_by(|a, b| b.partial_cmp(a).unwrap());
         let py_p = f64s("pop_shape_p");
@@ -1820,7 +2035,13 @@ fn populations_match_python() {
     if checked == 0 {
         return skip_unless_required("no pop_fixtures (scripts/tree/export_rust_pop.py)");
     }
-    assert!(worst_c < 1e-6, "partition centres differ from Python's by {worst_c}");
+    assert!(
+        worst_c < 1e-6,
+        "partition centres differ from Python's by {worst_c}"
+    );
     assert!(worst_cnt < 1e-9, "counting differs from Python's");
-    assert!(worst_rb0 < 5e-4, "RB over the last torsion differs from Python's by {worst_rb0}");
+    assert!(
+        worst_rb0 < 5e-4,
+        "RB over the last torsion differs from Python's by {worst_rb0}"
+    );
 }

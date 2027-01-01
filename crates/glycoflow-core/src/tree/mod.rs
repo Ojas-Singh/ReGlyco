@@ -39,14 +39,16 @@ use crate::geometry::P3;
 use crate::topology::Glycan;
 
 pub use flank::{
-    link_support, FlankInfo, FlankPlan, FlankTable, LinkReport, LinkSupport, Support, FLANK_TABLE_FILE,
+    link_support, FlankInfo, FlankPlan, FlankTable, LinkReport, LinkSupport, Support,
+    FLANK_TABLE_FILE,
 };
 pub use meta::{ShapeRelax, TreeConfig, TreeConstants, TreeMeta};
-pub use populations::{
-    LinkagePartition, LinkagePopulation, PopulationOptions, Populations, ShapeBasins, ShapePopulation,
-};
 pub use net::Encoded;
 pub use place::Record;
+pub use populations::{
+    LinkagePartition, LinkagePopulation, PopulationOptions, Populations, ShapeBasins,
+    ShapePopulation,
+};
 pub use tables::{TreeTables, KIND_ANGLE, KIND_PAD, KIND_PUCK, KIND_TORS};
 
 use net::TreeNet;
@@ -225,7 +227,13 @@ impl TreeModel {
         }
     }
 
-    fn relax_conformer(&self, g: &TreeGlycan, h: &mut [P3], steps: usize, mode: RelaxMode) -> Result<()> {
+    fn relax_conformer(
+        &self,
+        g: &TreeGlycan,
+        h: &mut [P3],
+        steps: usize,
+        mode: RelaxMode,
+    ) -> Result<()> {
         match self.shape_of(mode) {
             Some(r) => {
                 relax::relax_shape(&g.pairs, h, steps, r)?;
@@ -581,7 +589,9 @@ impl TreeModel {
         let mut rank = vec![usize::MAX; t.n_sugars];
         for (p, &s) in order.iter().enumerate() {
             if s >= t.n_sugars || rank[s] != usize::MAX {
-                return Err(Error::Invalid("slot_nll: the placement order is not a permutation of the sugars".into()));
+                return Err(Error::Invalid(
+                    "slot_nll: the placement order is not a permutation of the sugars".into(),
+                ));
             }
             rank[s] = p;
         }
@@ -648,19 +658,31 @@ impl TreeModel {
 
     /// [`TreeModel::relax`] with a chosen relaxation (the parity tests of the legacy and the shape-preserving one share a model); fails
     /// for [`RelaxMode::Shape`] on a model without the shape-preserving settings.
-    pub fn relax_as(&self, g: &TreeGlycan, x: &mut [P3], steps: usize, mode: RelaxMode) -> Result<()> {
+    pub fn relax_as(
+        &self,
+        g: &TreeGlycan,
+        x: &mut [P3],
+        steps: usize,
+        mode: RelaxMode,
+    ) -> Result<()> {
         if mode == RelaxMode::Shape && self.meta.relax.is_none() {
             return Err(Error::Invalid(
                 "this model has no shape-preserving relaxation (glycoflow.json has no \"relax\" block)".into(),
             ));
         }
         if x.len() != g.tables.n_atoms {
-            return Err(Error::Invalid(format!("relax: {} atoms given, {} expected", x.len(), g.tables.n_atoms)));
+            return Err(Error::Invalid(format!(
+                "relax: {} atoms given, {} expected",
+                x.len(),
+                g.tables.n_atoms
+            )));
         }
         if mode == RelaxMode::Shape || mode == RelaxMode::Auto {
             if let Some(r) = self.shape_of(mode) {
                 if g.pairs.shape.as_ref().map(|sp| sp.key) != Some(r.pair_key()) {
-                    return Err(Error::Invalid("this glycan was prepared for other relaxation settings".into()));
+                    return Err(Error::Invalid(
+                        "this glycan was prepared for other relaxation settings".into(),
+                    ));
                 }
             }
         }
@@ -675,7 +697,9 @@ impl TreeModel {
     /// Steps of the relaxation `mode` selects when none are asked for: the model's setting (300 legacy, 600 shape-preserving).
     pub fn relax_steps(&self, mode: RelaxMode) -> Result<usize> {
         if mode == RelaxMode::Shape && self.meta.relax.is_none() {
-            return Err(Error::Invalid("this model has no shape-preserving relaxation".into()));
+            return Err(Error::Invalid(
+                "this model has no shape-preserving relaxation".into(),
+            ));
         }
         Ok(self.relax_steps_as(0, mode))
     }

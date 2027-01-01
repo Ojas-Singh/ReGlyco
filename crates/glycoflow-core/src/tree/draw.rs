@@ -177,7 +177,11 @@ mod tests {
             (300.0, -3.7704124069977714),
             (1808.0, -4.668857647381775),
         ] {
-            assert!((log_i0e(x) - want).abs() < 1e-11, "{x}: {} vs {want}", log_i0e(x));
+            assert!(
+                (log_i0e(x) - want).abs() < 1e-11,
+                "{x}: {} vs {want}",
+                log_i0e(x)
+            );
         }
         // continuity at the switch between the series and the asymptotic expansion
         assert!((log_i0e(30.0) - log_i0e(30.0 + 1e-7)).abs() < 2e-8);
@@ -189,11 +193,21 @@ mod tests {
         let at = |off: f32| nll_real(&[off, off, 0.0, 0.0, 0.0, 0.0], 2, [-6.0, 3.0], 0.0);
         let want = at(0.0);
         // two identical standard normals at their mean: the density is 1 / sqrt(2 pi)
-        assert!((want - 0.5 * (2.0 * std::f64::consts::PI).ln()).abs() < 1e-12, "{want}");
+        assert!(
+            (want - 0.5 * (2.0 * std::f64::consts::PI).ln()).abs() < 1e-12,
+            "{want}"
+        );
         for off in [1e10f32, 1e20, -1e10] {
-            assert!((at(off) - want).abs() < 1e-12, "{off}: {} vs {want}", at(off));
+            assert!(
+                (at(off) - want).abs() < 1e-12,
+                "{off}: {} vs {want}",
+                at(off)
+            );
         }
-        assert_eq!(logsumexp(&[f64::NEG_INFINITY, f64::NEG_INFINITY]), f64::NEG_INFINITY);
+        assert_eq!(
+            logsumexp(&[f64::NEG_INFINITY, f64::NEG_INFINITY]),
+            f64::NEG_INFINITY
+        );
     }
 
     #[test]
@@ -208,7 +222,10 @@ mod tests {
             let v = (-std::f64::consts::PI + tau * (i as f64 + 0.5) / n as f64) as f32;
             s += (-nll_circ(&circ, m, [-3.0, 7.5], v)).exp() * tau / n as f64;
         }
-        assert!((s - 1.0).abs() < 1e-4, "von Mises mixture integrates to {s}");
+        assert!(
+            (s - 1.0).abs() < 1e-4,
+            "von Mises mixture integrates to {s}"
+        );
         let real: Vec<f32> = vec![0.2, -0.4, -1.0, 2.0, -0.5, -1.0];
         let (mut s, h) = (0.0, 1e-3);
         let mut v = -12.0f64;

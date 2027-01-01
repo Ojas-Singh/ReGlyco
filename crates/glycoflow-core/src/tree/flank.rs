@@ -75,7 +75,14 @@ struct RawTable {
 
 /// `[context text, chain atoms, training glycans, linkages, mean angles (degrees)]` and, from version 2, the bridge-angle mean.
 #[derive(Deserialize)]
-struct Row(String, usize, u32, u32, Vec<f64>, #[serde(default)] Option<f64>);
+struct Row(
+    String,
+    usize,
+    u32,
+    u32,
+    Vec<f64>,
+    #[serde(default)] Option<f64>,
+);
 
 #[derive(Deserialize)]
 struct RawSupport {
@@ -183,7 +190,9 @@ impl FlankTable {
             )));
         }
         if raw.version >= 2 && raw.support.is_none() {
-            return Err(Error::Invalid("flank table: a version 2 table needs its support block".into()));
+            return Err(Error::Invalid(
+                "flank table: a version 2 table needs its support block".into(),
+            ));
         }
         let mut levels: [HashMap<(String, usize), FlankEntry>; 6] = Default::default();
         let mut counts = [0usize; 6];
@@ -250,7 +259,9 @@ impl FlankTable {
                     *c = (*c).max(e.n_glycans);
                 }
                 for (k, &c) in &sp.link_types {
-                    if u64::from(c) > sp.n_train || c < level_a.get(k.as_str()).copied().unwrap_or(0) {
+                    if u64::from(c) > sp.n_train
+                        || c < level_a.get(k.as_str()).copied().unwrap_or(0)
+                    {
                         return Err(Error::Invalid(format!(
                             "flank table: the support of {k} ({c} glycans) is inconsistent with the {} training glycans and its contexts",
                             sp.n_train
@@ -321,7 +332,10 @@ impl FlankTable {
 
     /// Whether the table holds bridge-angle means (version 2).
     pub fn has_bridge_means(&self) -> bool {
-        self.levels.iter().flat_map(|l| l.values()).all(|e| e.bridge_mean.is_some())
+        self.levels
+            .iter()
+            .flat_map(|l| l.values())
+            .all(|e| e.bridge_mean.is_some())
             && self.levels.iter().any(|l| !l.is_empty())
     }
 
@@ -532,7 +546,9 @@ pub fn link_support(g: &Glycan, t: &TreeTables, table: &FlankTable) -> Vec<LinkS
     }
     let mut by_sugar: HashMap<usize, (i64, String)> = HashMap::new();
     for (&(_parent, child), k) in &keys {
-        let Some(&s) = res_to_sugar.get(&child) else { continue };
+        let Some(&s) = res_to_sugar.get(&child) else {
+            continue;
+        };
         let a = &k[3]; // level a: (donor+anomer,anomeric C,position,acceptor)
         let inner = a.trim_start_matches('(').trim_end_matches(')');
         let parts: Vec<&str> = inner.split(',').collect();
@@ -855,7 +871,11 @@ impl FlankPlan {
     /// (`flank_template(..., bridge=True)`): for a sampler without a bridge-angle slot (GlycoFlow). Fails if a linkage with an
     /// entry has no bridge mean (a version 1 table). GlycoFlow-Tree samples the bridge angle and must not use this.
     pub fn apply_bridge(&self, t: &TreeTables, x0: &[[f64; 3]]) -> Result<Vec<[f64; 3]>> {
-        if self.links.iter().any(|l| l.entry.is_some() && l.bridge.is_none()) {
+        if self
+            .links
+            .iter()
+            .any(|l| l.entry.is_some() && l.bridge.is_none())
+        {
             return Err(Error::Invalid(
                 "this flank table has no bridge-angle means (a version 1 table): rebuild it with scripts/tree/build_flank_table.py".into(),
             ));
@@ -1044,8 +1064,14 @@ mod tests {
     fn tiny_v2() -> String {
         let t = tiny()
             .replace("\"version\":1", "\"version\":2")
-            .replace("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,112.0],118.5")
-            .replace("[100.0,101.0,102.0,103.0]", "[100.0,101.0,102.0,103.0],117.0")
+            .replace(
+                "[109.0,110.0,111.0,112.0]",
+                "[109.0,110.0,111.0,112.0],118.5",
+            )
+            .replace(
+                "[100.0,101.0,102.0,103.0]",
+                "[100.0,101.0,102.0,103.0],117.0",
+            )
             .replace("[1.0,2.0,3.0,4.0,5.0]", "[1.0,2.0,3.0,4.0,5.0],90.0");
         t.trim_end().strip_suffix('}').expect("a json object").to_string()
             + ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}}"
@@ -1053,7 +1079,10 @@ mod tests {
 
     fn bad_in(doc: &str, from: &str, to: &str) {
         assert!(doc.contains(from), "the fixture does not contain {from}");
-        assert!(FlankTable::from_json_str(&doc.replace(from, to)).is_err(), "accepted after replacing {from} by {to}");
+        assert!(
+            FlankTable::from_json_str(&doc.replace(from, to)).is_err(),
+            "accepted after replacing {from} by {to}"
+        );
     }
 
     #[test]
@@ -1104,9 +1133,21 @@ mod tests {
         FlankTable::from_json_str(&v2).expect("the v2 fixture is valid");
         bad_in(&v2, ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}", "");
         bad_in(&v2, ",118.5", ""); // a row without its bridge mean
-        bad_in(&v2, "\"n_train\":859,\"rare_below\"", "\"n_train\":860,\"rare_below\"");
-        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":900}");
-        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":2}");
+        bad_in(
+            &v2,
+            "\"n_train\":859,\"rare_below\"",
+            "\"n_train\":860,\"rare_below\"",
+        );
+        bad_in(
+            &v2,
+            "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}",
+            "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":900}",
+        );
+        bad_in(
+            &v2,
+            "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}",
+            "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":2}",
+        );
         bad("\"counts\":{\"d\":0", "\"counts\":{\"d\":3");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0]");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,181.0]");

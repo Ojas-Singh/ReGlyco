@@ -225,15 +225,23 @@ fn the_table_is_the_pickles() {
     let info = t.info();
     assert_eq!(
         (info.version, info.n_train, info.n_instances),
-        (if t.has_bridge_means() { 2 } else { 1 }, Some(859), Some(5063))
+        (
+            if t.has_bridge_means() { 2 } else { 1 },
+            Some(859),
+            Some(5063)
+        )
     );
     // the model directory's file is the fixtures' file
     let in_model = dir().join("flank_table.json");
     if in_model.exists() {
         // (the model directory's table also records the weights it was exported with, `source.weights_sha256`)
         let load = |p: std::path::PathBuf| -> serde_json::Value {
-            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
-            v["source"].as_object_mut().unwrap().remove("weights_sha256");
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            v["source"]
+                .as_object_mut()
+                .unwrap()
+                .remove("weights_sha256");
             v
         };
         assert!(
@@ -286,10 +294,15 @@ fn template_after_the_table_matches_python() {
         // v13: the bridge-angle means of the table (GlycoFlow's template; the tree samples its bridge angles)
         if fx.arrays.contains_key("template_bridge") {
             let e_bridge = max_dist(
-                &plan.apply_bridge_f32(&tables, &fx.p3("template_plain")).unwrap(),
+                &plan
+                    .apply_bridge_f32(&tables, &fx.p3("template_plain"))
+                    .unwrap(),
                 &fx.p3("template_bridge"),
             );
-            assert!(e_bridge < 1e-4, "{name}: the template with the bridge means differs by {e_bridge}");
+            assert!(
+                e_bridge < 1e-4,
+                "{name}: the template with the bridge means differs by {e_bridge}"
+            );
             worst_bridge = worst_bridge.max(e_bridge as f64);
         }
 
@@ -524,7 +537,11 @@ fn replay_on_the_flanked_template_matches_python() {
         let fx = Fixture::load(name);
         let m = model(table_of(&fx));
         // fp32 against fp32; the atom-graph networks have activations twice as large (see `tree_parity.rs`)
-        tol = if m.meta().config.atom_graph { 3e-4 } else { 1e-4 };
+        tol = if m.meta().config.atom_graph {
+            3e-4
+        } else {
+            1e-4
+        };
         let mm = m.meta().config.mixtures;
         let g = m.prepare(&built(&fx)).unwrap();
         let order = order_of(&fx.usizes("rp_rank"));

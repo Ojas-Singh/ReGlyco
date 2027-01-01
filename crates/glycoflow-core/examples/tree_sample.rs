@@ -15,7 +15,8 @@ use std::time::Instant;
 
 use glycoflow_core::pdb::{align_ensemble, core_atoms, write_pdb, PdbAtoms};
 use glycoflow_core::tree::{
-    hydrogens::place_hydrogens, PopulationOptions, RelaxMode, TreeModel, TreeOptions, FLANK_TABLE_FILE,
+    hydrogens::place_hydrogens, PopulationOptions, RelaxMode, TreeModel, TreeOptions,
+    FLANK_TABLE_FILE,
 };
 use glycoflow_core::ResidueLibrary;
 
@@ -118,16 +119,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for lp in pops.linkages.iter().filter(|l| l.p.len() > 1) {
             println!(
                 "linkage {} (sugar {} -> {}, {}, {} training glycans), {}:",
-                lp.label, lp.child, lp.parent, lp.flag.as_str(), lp.support, lp.estimator
+                lp.label,
+                lp.child,
+                lp.parent,
+                lp.flag.as_str(),
+                lp.support,
+                lp.estimator
             );
-            for (a, (p, se)) in lp.angles_deg.iter().zip(lp.p.iter().zip(&lp.se)).filter(|(_, (p, _))| **p >= 0.01) {
-                println!("  {:?}  p = {p:.3} +- {se:.3}", a.iter().map(|v| v.round() as i64).collect::<Vec<_>>());
+            for (a, (p, se)) in lp
+                .angles_deg
+                .iter()
+                .zip(lp.p.iter().zip(&lp.se))
+                .filter(|(_, (p, _))| **p >= 0.01)
+            {
+                println!(
+                    "  {:?}  p = {p:.3} +- {se:.3}",
+                    a.iter().map(|v| v.round() as i64).collect::<Vec<_>>()
+                );
             }
         }
         let sh = &pops.shape;
         println!(
             "shape basins: {}",
-            sh.p.iter().zip(&sh.dg_kcal).map(|(p, d)| format!("{p:.3} (dG {d:.2})")).collect::<Vec<_>>().join(", ")
+            sh.p.iter()
+                .zip(&sh.dg_kcal)
+                .map(|(p, d)| format!("{p:.3} (dG {d:.2})"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         for f in &pops.flags {
             println!("WARNING: {f}");
@@ -233,7 +251,10 @@ fn bench(
     let mut y: Vec<Vec<[f32; 3]>> = (0..n).map(|i| all.conformer(i).to_vec()).collect();
     // the relaxations of the model: the legacy one (300 steps) and, when the model has it, the shape-preserving one (600 steps)
     let mut rel = Vec::new();
-    for (mode, name) in [(RelaxMode::Legacy, "legacy"), (RelaxMode::Shape, "shape-preserving")] {
+    for (mode, name) in [
+        (RelaxMode::Legacy, "legacy"),
+        (RelaxMode::Shape, "shape-preserving"),
+    ] {
         if mode == RelaxMode::Shape && model.meta().relax.is_none() {
             continue;
         }
