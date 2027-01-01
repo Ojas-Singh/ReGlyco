@@ -90,6 +90,21 @@ pub trait Guidance {
     }
 }
 
+/// Initial ring and bridge coordinates for a joint sample.
+#[derive(Clone, Copy, Default)]
+struct LocalState<'a> {
+    rings: Option<&'a [f32]>,
+    bridges: Option<&'a [f32]>,
+}
+
+/// Joint sample at the end of the flow, with the generated local geometry in model units.
+pub struct GeometrySample {
+    pub coords: Vec<P3>,
+    pub torsions: Vec<f32>,
+    pub rings: Vec<f32>,
+    pub bridges: Vec<f32>,
+}
+
 /// Sampler for one glycan (graph prepared once, reused for every batch).
 pub struct Sampler<'m> {
     pub model: &'m TorsionFlowNet,
@@ -313,7 +328,11 @@ impl<'m> Sampler<'m> {
         let dev = self.model.device();
         let flat: Vec<f32> = coords.iter().flat_map(|p| p.iter().copied()).collect();
         let x = Tensor::from_vec(flat, (b, n, 3), dev)?;
-        let tau_t = Tensor::from_slice(tau, (b, nt), dev)?;
+        let tau_t = if nt == 0 {
+            Tensor::zeros((b, 1), candle_core::DType::F32, dev)?
+        } else {
+            Tensor::from_slice(tau, (b, nt), dev)?
+        };
         let tt = Tensor::from_slice(t, b, dev)?;
         let qt = match q.filter(|_| self.n_rings() > 0) {
             Some(qq) => Some(Tensor::from_slice(
@@ -327,12 +346,56 @@ impl<'m> Sampler<'m> {
             .model
             .forward_joint(&self.prep, &x, &tau_t, &tt, qt.as_ref())?;
         Ok((
-            v.flatten_all()?.to_vec1::<f32>()?,
+            if nt == 0 {
+                Vec::new()
+            } else {
+                v.flatten_all()?.to_vec1::<f32>()?
+            },
             match vq {
                 Some(g) => Some(g.flatten_all()?.to_vec1::<f32>()?),
                 None => None,
             },
         ))
+    }
+
+    /// Evaluate both local-geometry heads together using the shared network trunk.
+    pub fn velocity_geometry(
+        &self,
+        coords: &[P3],
+        tau: &[f32],
+        t: &[f32],
+        q: Option<&[f32]>,
+        bridges: &[f32],
+    ) -> Result<(Vec<f32>, Option<Vec<f32>>, Vec<f32>)> {
+        let a = self.topology.bridges.len();
+        if a == 0 {
+            let (v, vq) = self.velocity_joint(coords, tau, t, q)?;
+            return Ok((v, vq, Vec::new()));
+        }
+        let b = t.len();
+        let dev = self.model.device();
+        let x = Tensor::from_iter(coords.iter().flatten().copied(), dev)?.reshape((
+            b,
+            self.n_atoms(),
+            3,
+        ))?;
+        let tors = Tensor::from_slice(tau, (b, self.n_torsions()), dev)?;
+        let times = Tensor::from_slice(t, b, dev)?;
+        let rings = q
+            .map(|q| Tensor::from_slice(q, (b, self.n_rings(), crate::pucker::PUCKER_DIM), dev))
+            .transpose()?;
+        let bridge = Tensor::from_slice(bridges, (b, a), dev)?;
+        let (v, vq, vb) = self.model.forward_geometry(
+            &self.prep,
+            &x,
+            &tors,
+            &times,
+            rings.as_ref(),
+            Some(&bridge),
+        )?;
+        let to_vec = |v: Tensor| -> Result<Vec<f32>> { Ok(v.flatten_all()?.to_vec1()?) };
+        let vb = vb.ok_or_else(|| Error::Invalid("checkpoint has no bridge-angle head".into()))?;
+        Ok((to_vec(v)?, vq.map(to_vec).transpose()?, to_vec(vb)?))
     }
 
     fn rotate_batch(&self, coords: &mut [P3], delta: &[f32]) {
@@ -357,7 +420,20 @@ impl<'m> Sampler<'m> {
     /// [`crate::pucker::PUCKER_SCALE`] units, written into `x` [B*N]: each ring is deformed to its
     /// shape first, then the torsions are set (`density._coords_of`).
     pub fn rebuild(&self, x: &mut [P3], templates: &[P3], tau: &[f32], q: Option<&[f32]>) {
+        self.rebuild_geometry(x, templates, tau, q, &[]);
+    }
+
+    /// Rebuild a pose in the same order as the model: rings, bridge angles, then torsions.
+    pub fn rebuild_geometry(
+        &self,
+        x: &mut [P3],
+        templates: &[P3],
+        tau: &[f32],
+        q: Option<&[f32]>,
+        bridges: &[f32],
+    ) {
         let (n, nt) = (self.n_atoms(), self.n_torsions());
+        let a = self.topology.bridges.len();
         let nq = self.n_rings() * crate::pucker::PUCKER_DIM;
         for (s, x) in x.chunks_mut(n).enumerate() {
             x.copy_from_slice(&templates[s * n..(s + 1) * n]);
@@ -378,6 +454,9 @@ impl<'m> Sampler<'m> {
                 for (o, d) in x.iter_mut().zip(&xd) {
                     *o = [d[0] as f32, d[1] as f32, d[2] as f32];
                 }
+            }
+            if !bridges.is_empty() {
+                crate::geometry::set_bridges(x, &self.topology, &bridges[s * a..(s + 1) * a]);
             }
             set_torsions(
                 x,
@@ -437,8 +516,9 @@ impl<'m> Sampler<'m> {
         opts: SampleOptions,
         guidance: Option<&mut (dyn Guidance + 'g)>,
     ) -> Result<(Vec<P3>, Vec<f32>)> {
-        let (x, tau, _) = self.sample_inner(templates, tau0, None, opts, 0, guidance)?;
-        Ok((x, tau))
+        let sample =
+            self.sample_inner(templates, tau0, LocalState::default(), opts, 0, guidance)?;
+        Ok((sample.coords, sample.torsions))
     }
 
     /// Integrate from step `start` of an `opts.steps` grid (t = start / steps) to t = 1, with
@@ -454,15 +534,15 @@ impl<'m> Sampler<'m> {
         opts: SampleOptions,
         guidance: Option<&mut (dyn Guidance + 'g)>,
     ) -> Result<(Vec<P3>, Vec<f32>)> {
-        let (x, tau, _) = self.sample_inner(
+        let sample = self.sample_inner(
             templates,
             tau_t,
-            None,
+            LocalState::default(),
             opts,
             start.min(opts.steps),
             guidance,
         )?;
-        Ok((x, tau))
+        Ok((sample.coords, sample.torsions))
     }
 
     /// Integrate torsions and ring shapes together (`flow.sample` with a ring head): `q0` [B*R*3]
@@ -483,18 +563,56 @@ impl<'m> Sampler<'m> {
                     .into(),
             ));
         }
-        self.sample_inner(templates, tau0, Some(q0), opts, 0, guidance)
+        let sample = self.sample_inner(
+            templates,
+            tau0,
+            LocalState {
+                rings: Some(q0),
+                bridges: None,
+            },
+            opts,
+            0,
+            guidance,
+        )?;
+        Ok((sample.coords, sample.torsions, sample.rings))
+    }
+
+    /// Sample torsions, ring shapes and bridge angles simultaneously from explicit priors.
+    pub fn sample_geometry(
+        &self,
+        templates: &[P3],
+        tau0: &[f32],
+        q0: &[f32],
+        bridge0: &[f32],
+        opts: SampleOptions,
+    ) -> Result<GeometrySample> {
+        if !self.model.has_bridge() || !self.model.has_pucker() {
+            return Err(Error::Invalid(
+                "joint geometry sampling needs ring and bridge-angle heads".into(),
+            ));
+        }
+        self.sample_inner(
+            templates,
+            tau0,
+            LocalState {
+                rings: Some(q0),
+                bridges: Some(bridge0),
+            },
+            opts,
+            0,
+            None,
+        )
     }
 
     fn sample_inner<'g>(
         &self,
         templates: &[P3],
         tau0: &[f32],
-        q0: Option<&[f32]>,
+        local: LocalState<'_>,
         opts: SampleOptions,
         start: usize,
         mut guidance: Option<&mut (dyn Guidance + 'g)>,
-    ) -> Result<(Vec<P3>, Vec<f32>, Vec<f32>)> {
+    ) -> Result<GeometrySample> {
         let n = self.n_atoms();
         let nt = self.n_torsions();
         if templates.len() % n != 0 {
@@ -514,6 +632,13 @@ impl<'m> Sampler<'m> {
             return Err(Error::Invalid("steps must be > 0".into()));
         }
         let nq = self.n_rings() * crate::pucker::PUCKER_DIM;
+        let q0 = local.rings;
+        let mut bridges = local.bridges.unwrap_or_default().to_vec();
+        if local.bridges.is_some() && bridges.len() != b * self.topology.bridges.len() {
+            return Err(Error::Invalid(
+                "bridge prior length does not match the graph batch".into(),
+            ));
+        }
         if let Some(q) = q0 {
             if q.len() != b * nq {
                 return Err(Error::Invalid(format!(
@@ -527,17 +652,30 @@ impl<'m> Sampler<'m> {
         let mut tau = tau0.to_vec();
         let mut q = q0.unwrap_or_default().to_vec();
         if nt == 0 && q.is_empty() {
-            return Ok((coords, tau, q));
+            return Ok(GeometrySample {
+                coords,
+                torsions: tau,
+                rings: q,
+                bridges,
+            });
         }
         // With rings in the state the conformer is rebuilt from the template each step (deforming a
         // ring moves its substituents, so torsions cannot be applied incrementally on top);
         // without them the torsions are rotated in place, as before.
         let chan = self.pucker_channels();
         let joint = q0.is_some();
-        let build = |x: &mut [P3], tau: &[f32], q: &[f32]| {
-            self.rebuild(x, templates, tau, joint.then_some(q));
+        let build = |x: &mut [P3], tau: &[f32], q: &[f32], bridges: &[f32]| {
+            self.rebuild_geometry(x, templates, tau, joint.then_some(q), bridges);
         };
-        build(&mut coords, &tau, &q);
+        let velocity = |coords: &[P3], tau: &[f32], t: &[f32], q: &[f32], bridges: &[f32]| {
+            if bridges.is_empty() {
+                let (v, vq) = self.velocity_joint(coords, tau, t, joint.then_some(q))?;
+                Ok((v, vq, Vec::new()))
+            } else {
+                self.velocity_geometry(coords, tau, t, joint.then_some(q), bridges)
+            }
+        };
+        build(&mut coords, &tau, &q, &bridges);
         let advance = |q: &[f32], vq: &[f32], h: f32| -> Vec<f32> {
             q.iter()
                 .zip(vq)
@@ -550,20 +688,24 @@ impl<'m> Sampler<'m> {
         for i in start..opts.steps {
             let t_i = (i as f64 * dt) as f32;
             let t = vec![t_i; b];
-            let (mut v, vq) = self.velocity_joint(&coords, &tau, &t, q0.map(|_| q.as_slice()))?;
+            let (mut v, vq, mut vb) = velocity(&coords, &tau, &t, &q, &bridges)?;
             let mut vq = vq.unwrap_or_default();
             if opts.method == Method::Heun && i + 1 < opts.steps {
                 let trial: Vec<f32> = v.iter().map(|vi| vi * dt32).collect();
                 let tau2: Vec<f32> = tau.iter().zip(&trial).map(|(a, d)| wrap(a + d)).collect();
                 let mut c2 = coords.clone();
                 let q2 = advance(&q, &vq, dt32);
+                let bridges2: Vec<_> = bridges.iter().zip(&vb).map(|(x, v)| x + dt32 * v).collect();
                 if joint {
-                    build(&mut c2, &tau2, &q2);
+                    build(&mut c2, &tau2, &q2, &bridges2);
                 } else {
                     self.rotate_batch(&mut c2, &trial);
                 }
                 let t2 = vec![t_i + dt32; b];
-                let (v2, vq2) = self.velocity_joint(&c2, &tau2, &t2, q0.map(|_| q2.as_slice()))?;
+                let (v2, vq2, vb2) = velocity(&c2, &tau2, &t2, &q2, &bridges2)?;
+                for (v, v2) in vb.iter_mut().zip(vb2) {
+                    *v = (*v + v2) * 0.5;
+                }
                 v = v.iter().zip(&v2).map(|(a, c)| (a + c) * 0.5).collect();
                 if let Some(vq2) = vq2 {
                     vq = vq.iter().zip(&vq2).map(|(a, c)| (a + c) * 0.5).collect();
@@ -624,12 +766,20 @@ impl<'m> Sampler<'m> {
             }
             if joint {
                 q = advance(&q, &vq, dt32);
-                build(&mut coords, &tau, &q);
+                for (x, v) in bridges.iter_mut().zip(vb) {
+                    *x += dt32 * v;
+                }
+                build(&mut coords, &tau, &q, &bridges);
             } else {
                 self.rotate_batch(&mut coords, &step);
             }
         }
-        Ok((coords, tau, q))
+        Ok(GeometrySample {
+            coords,
+            torsions: tau,
+            rings: q,
+            bridges,
+        })
     }
 
     /// Sample `n_samples` conformers in chunks of at most `atom_budget / N^2` (as
@@ -731,17 +881,20 @@ impl<'m> Sampler<'m> {
             let tpl: Vec<P3> = (s..s + m)
                 .flat_map(|j| templates[j % templates.len()].iter().copied())
                 .collect();
-            let (x, t, qq) = self.sample_inner(
+            let sample = self.sample_inner(
                 &tpl,
                 &tau0[s * nt..(s + m) * nt],
-                q0.map(|q| &q[s * nq..(s + m) * nq]),
+                LocalState {
+                    rings: q0.map(|q| &q[s * nq..(s + m) * nq]),
+                    bridges: None,
+                },
                 opts,
                 0,
                 guidance.as_deref_mut(),
             )?;
-            coords.extend(x);
-            tors.extend(t);
-            puck.extend(qq);
+            coords.extend(sample.coords);
+            tors.extend(sample.torsions);
+            puck.extend(sample.rings);
             s += m;
             progress(s, n_samples);
         }

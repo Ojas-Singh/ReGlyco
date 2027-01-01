@@ -2369,6 +2369,7 @@ fn is_transient_glycoshape_source(name: &str) -> bool {
         || basename.ends_with("-reference.json")
         || basename.ends_with("_reference.json")
         || GLYCOFLOW_MODEL_ASSETS.contains(&basename)
+        || basename == "flank_table.json"
 }
 
 /// User-owned inputs remain reproducible artifacts, while GlycoShape source
@@ -7167,9 +7168,7 @@ const GLYCOFLOW_BROWSER_UNAVAILABLE: &str = "density fitting (GlycoFlow) is not 
 
 #[cfg(all(feature = "full", not(target_arch = "wasm32")))]
 fn glycoflow_model_from_assets(assets: &InputAssets) -> Result<reglyco_glycoflow::GlycoflowModel> {
-    use reglyco_glycoflow::glycoflow_core::{
-        ModelMeta, ResidueLibrary, TorsionFlowNet, model::Precision,
-    };
+    use reglyco_glycoflow::{ComputeDevice, GlycoflowModel, glycoflow_core::model::Precision};
     let missing = GLYCOFLOW_MODEL_ASSETS
         .iter()
         .filter(|name| !assets.contains_key(**name))
@@ -7182,27 +7181,20 @@ fn glycoflow_model_from_assets(assets: &InputAssets) -> Result<reglyco_glycoflow
             missing.join(", ")
         )));
     }
-    let engine = |error: reglyco_glycoflow::glycoflow_core::Error| {
-        WorkflowError::Glycoflow(reglyco_glycoflow::FitError::from(error))
-    };
-    let meta = ModelMeta::from_json_str(assets["glycoflow.json"].text("glycoflow.json")?)
-        .map_err(engine)?;
-    let library =
-        ResidueLibrary::from_json_slice(assets["residue_library.json"].bytes()).map_err(engine)?;
-    let net = TorsionFlowNet::from_safetensors(
+    let flank = assets
+        .get("flank_table.json")
+        .map(|asset| asset.text("flank_table.json"))
+        .transpose()?;
+    GlycoflowModel::from_assets(
         assets["glycoflow.safetensors"].bytes(),
-        meta.config.clone(),
-        &candle_core::Device::Cpu,
+        assets["glycoflow.json"].text("glycoflow.json")?,
+        assets["residue_library.json"].bytes(),
+        flank,
+        ComputeDevice::Cpu,
         Precision::F32,
+        PathBuf::from("glycoflow.safetensors"),
     )
-    .map_err(engine)?;
-    Ok(reglyco_glycoflow::GlycoflowModel {
-        net,
-        meta,
-        library,
-        dir: PathBuf::from("glycoflow.safetensors"),
-        device: reglyco_glycoflow::ComputeDevice::Cpu,
-    })
+    .map_err(WorkflowError::Glycoflow)
 }
 
 #[cfg(all(feature = "full", not(target_arch = "wasm32")))]

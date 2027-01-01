@@ -10,7 +10,8 @@ The crates of [`scripts/release-crates.txt`](../scripts/release-crates.txt),
 in this order:
 
 ```text
-glycoflow-core (own version)  reglyco-core  reglyco-build  reglyco-relax
+glycoflow-core (own version)  reglyco-core  reglyco-build
+reglyco-packer  reglyco-repack  reglyco-relax
 reglyco-density  reglyco-validate  reglyco-report  reglyco-saxs
 reglyco-ensemble  reglyco-refine  reglyco-glycoflow  reglyco-workflow
 reglyco-cli  reglyco

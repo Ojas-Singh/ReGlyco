@@ -19,18 +19,18 @@ crabwurcs-iupac.workspace = true
 crabwurcs-pdb.workspace = true
 clap.workspace = true
 glysys.workspace = true
-reglyco-build = { version = "0.2.3", path = "../reglyco-build" }
-reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
-reglyco-density = { version = "0.2.3", path = "../reglyco-density" }
-reglyco-ensemble = { version = "0.2.3", path = "../reglyco-ensemble" }
-reglyco-glycoflow = { version = "0.2.3", path = "../reglyco-glycoflow" }
-reglyco-refine = { version = "0.2.3", path = "../reglyco-refine" }
-reglyco-relax = { version = "0.2.3", path = "../reglyco-relax" }
-reglyco-packer = { version = "0.2.3", path = "../reglyco-packer" }
-reglyco-report = { version = "0.2.3", path = "../reglyco-report" }
-reglyco-saxs = { version = "0.2.3", path = "../reglyco-saxs" }
-reglyco-validate = { version = "0.2.3", path = "../reglyco-validate" }
-reglyco-workflow = { version = "0.2.3", path = "../reglyco-workflow" }
+reglyco-build = { version = "0.2.4", path = "../reglyco-build" }
+reglyco-core = { version = "0.2.4", path = "../reglyco-core" }
+reglyco-density = { version = "0.2.4", path = "../reglyco-density" }
+reglyco-ensemble = { version = "0.2.4", path = "../reglyco-ensemble" }
+reglyco-glycoflow = { version = "0.2.4", path = "../reglyco-glycoflow" }
+reglyco-refine = { version = "0.2.4", path = "../reglyco-refine" }
+reglyco-relax = { version = "0.2.4", path = "../reglyco-relax" }
+reglyco-packer = { version = "0.2.4", path = "../reglyco-packer" }
+reglyco-report = { version = "0.2.4", path = "../reglyco-report" }
+reglyco-saxs = { version = "0.2.4", path = "../reglyco-saxs" }
+reglyco-validate = { version = "0.2.4", path = "../reglyco-validate" }
+reglyco-workflow = { version = "0.2.4", path = "../reglyco-workflow" }
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true

@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use glycoflow_core::model::Precision;
+use glycoflow_core::tree::flank::FlankTable;
 use glycoflow_core::{ModelMeta, ResidueLibrary, TorsionFlowNet};
 
-use crate::error::{Result, invalid, read_file};
+use crate::error::{FitError, Result, invalid, read_file};
 
 /// Where the network runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -22,9 +23,13 @@ pub struct GlycoflowModel {
     pub net: TorsionFlowNet,
     pub meta: ModelMeta,
     pub library: ResidueLibrary,
+    pub flank: Option<FlankTable>,
     pub dir: PathBuf,
     pub device: ComputeDevice,
 }
+
+/// Optional file containing the model's learned flanking-angle means.
+pub const FLANK_TABLE_FILE: &str = "flank_table.json";
 
 /// Environment variable naming the default model directory.
 pub const MODEL_ENV: &str = "GLYCOFLOW_MODEL";
@@ -56,11 +61,45 @@ impl GlycoflowModel {
                 )))
             }
         };
-        let meta_bytes = read_file(&need("glycoflow.json")?)?;
-        let meta = ModelMeta::from_json_str(
-            std::str::from_utf8(&meta_bytes).map_err(|e| invalid(e.to_string()))?,
-        )?;
-        let library = ResidueLibrary::from_json_slice(&read_file(&need("residue_library.json")?)?)?;
+        let meta = read_file(&need("glycoflow.json")?)?;
+        let meta = std::str::from_utf8(&meta).map_err(|error| invalid(error.to_string()))?;
+        let library = read_file(&need("residue_library.json")?)?;
+        let weights = read_file(&need("glycoflow.safetensors")?)?;
+        let flank_path = dir.join(FLANK_TABLE_FILE);
+        let flank = match std::fs::read_to_string(&flank_path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(FitError::Io {
+                    path: flank_path,
+                    source,
+                });
+            }
+        };
+        Self::from_assets(
+            &weights,
+            meta,
+            &library,
+            flank.as_deref(),
+            device,
+            precision,
+            dir.to_path_buf(),
+        )
+    }
+
+    /// Load the same model assets from disk, a workflow task, or the browser.
+    pub fn from_assets(
+        weights: &[u8],
+        meta: &str,
+        library: &[u8],
+        flank: Option<&str>,
+        device: ComputeDevice,
+        precision: Precision,
+        dir: PathBuf,
+    ) -> Result<Self> {
+        let meta = ModelMeta::from_json_str(meta)?;
+        let library = ResidueLibrary::from_json_slice(library)?;
+        let flank = flank.map(FlankTable::from_json_str).transpose()?;
         let candle_device = match device {
             ComputeDevice::Cpu => candle_core::Device::Cpu,
             ComputeDevice::Cuda => candle_core::Device::new_cuda(0).map_err(|e| {
@@ -69,9 +108,8 @@ impl GlycoflowModel {
                 ))
             })?,
         };
-        let weights = read_file(&need("glycoflow.safetensors")?)?;
         let net = TorsionFlowNet::from_safetensors(
-            &weights,
+            weights,
             meta.config.clone(),
             &candle_device,
             precision,
@@ -80,7 +118,8 @@ impl GlycoflowModel {
             net,
             meta,
             library,
-            dir: dir.to_path_buf(),
+            flank,
+            dir,
             device,
         })
     }

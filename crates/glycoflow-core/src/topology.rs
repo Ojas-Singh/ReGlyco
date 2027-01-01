@@ -40,6 +40,8 @@ pub struct Topology {
     pub quads: Vec<[usize; 4]>,
     /// atoms on the distal side of each torsion bond (ascending indices; includes c)
     pub distal: Vec<Vec<usize>>,
+    /// Indices of the donor-side torsions that define inter-sugar bridge angles.
+    pub bridges: Vec<usize>,
 }
 
 impl Topology {
@@ -178,6 +180,7 @@ impl Topology {
             topo_dist,
             quads,
             distal,
+            bridges: Vec::new(),
         })
     }
 }
@@ -272,7 +275,33 @@ impl Glycan {
                 return Err(Error::Invalid("builds have different atoms".into()));
             }
         }
-        let topology = Topology::new(&b0.atom_names, &b0.elements, &b0.bonds)?;
+        let mut topology = Topology::new(&b0.atom_names, &b0.elements, &b0.bonds)?;
+        let sugar_residues: std::collections::HashSet<_> = topology
+            .ring_atoms
+            .iter()
+            .zip(&b0.res_ids)
+            .filter_map(|(&ring, &res)| ring.then_some(res))
+            .collect();
+        topology.bridges = topology
+            .quads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &[_, b, c, _])| {
+                let (acceptor, donor) = (b0.res_ids[b], b0.res_ids[c]);
+                let oxygen = b0.atom_names[b].strip_prefix('O').is_some_and(|pos| {
+                    !pos.is_empty() && pos.bytes().all(|digit| digit.is_ascii_digit())
+                });
+                let anomer = b0.atom_names[c].as_bytes();
+                (acceptor != donor
+                    && oxygen
+                    && anomer.len() == 2
+                    && anomer[0] == b'C'
+                    && anomer[1].is_ascii_digit()
+                    && sugar_residues.contains(&acceptor)
+                    && sugar_residues.contains(&donor))
+                .then_some(i)
+            })
+            .collect();
         Ok(Self {
             atom_names: b0.atom_names.clone(),
             res_names: b0.res_names.clone(),

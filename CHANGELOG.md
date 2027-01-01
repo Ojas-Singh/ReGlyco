@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 - 2027-01-01
+
+### GlycoFlow-FM A400 for density fitting
+
+- Density fitting downloads the gated A400 checkpoint with its heavy-atom residue library and the matching training-set flanking-angle table.
+- The flow jointly generates torsions, ring shapes and bridge angles for the local geometry templates. The density search guides torsions against those templates.
+- Older GlycoFlow-FM exports can be selected with `--glycoflow-model`.
 
 ### GlycoFlow-AR v13 in `glycoflow-core`
 

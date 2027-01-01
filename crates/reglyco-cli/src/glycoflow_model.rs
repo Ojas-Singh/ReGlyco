@@ -21,20 +21,25 @@ use sha2::{Digest, Sha256};
 /// Hugging Face repository of the model.
 const REPOSITORY: &str = "Ojas-Singh/glycoflow";
 /// Repository revision that is downloaded: this engine is tested against this model.
-const REVISION: &str = "4fc11cdd7e8b4ababe810233893bae8882a993bd";
+const REVISION: &str = "5e886c57fa21314f18f4c80385dd6d553db14a58";
+const REMOTE_DIR: &str = "paper/fm-a400-rust";
 /// Model files and their SHA-256 at `REVISION`.
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 4] = [
     (
         "glycoflow.safetensors",
-        "1f744dae1c3d742105f8631095b31e9b7bb5b04337739d90acde0bd5f7dfb25a",
+        "82b4d743a020ab77b7620c46c463b1036b7e43cdc0b28fbf90a047ab1c544bce",
     ),
     (
         "glycoflow.json",
-        "8b5dfeef4002ff9d8d1848986f3ca34432a1aa76d26889c7b888e8ca7d6123bd",
+        "6fff937b1e48e91a40e4a1116301b1b64ad1afca0b09698287f596b7f4d983ff",
     ),
     (
         "residue_library.json",
-        "79a4ff7322db1065935df16dd0a0e17c5c0b053e214fb79ccb4fb0271c8e2366",
+        "cde9c7674298ac8398480aead3856dc7665570ac3a67ee3a5296a9890f9136fa",
+    ),
+    (
+        "flank_table.json",
+        "e924fa2876ccc22bf77d69cb766c7d60f3285e58f2dd30c5bc1e9faa405bcdec",
     ),
 ];
 const LICENSE_URL: &str = "https://huggingface.co/Ojas-Singh/glycoflow/blob/main/LICENSE";
@@ -247,7 +252,8 @@ fn download_files(token: &str, into: &Path, quiet: bool) -> anyhow::Result<()> {
         .timeout(Duration::from_secs(1800))
         .build()?;
     for (name, expected) in FILES {
-        let url = format!("https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{name}");
+        let url =
+            format!("https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{REMOTE_DIR}/{name}");
         if !quiet {
             eprintln!("GlycoFlow: downloading {name} from huggingface.co/{REPOSITORY}...");
         }

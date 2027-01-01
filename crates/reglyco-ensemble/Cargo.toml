@@ -22,9 +22,9 @@ flate2.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 rayon.workspace = true
-reglyco-build = { version = "0.2.3", path = "../reglyco-build" }
-reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
-reglyco-relax = { version = "0.2.3", path = "../reglyco-relax" }
+reglyco-build = { version = "0.2.4", path = "../reglyco-build" }
+reglyco-core = { version = "0.2.4", path = "../reglyco-core" }
+reglyco-relax = { version = "0.2.4", path = "../reglyco-relax" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

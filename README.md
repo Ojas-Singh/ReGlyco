@@ -69,7 +69,7 @@ Install the native executable from crates.io with the locked dependency
 graph (Rust 1.97 or later):
 
 ```console
-cargo install reglyco --locked --version 0.2.3
+cargo install reglyco --locked --version 0.2.4
 ```
 
 To use GlycoShape Level 2 data, log in once on each computer with

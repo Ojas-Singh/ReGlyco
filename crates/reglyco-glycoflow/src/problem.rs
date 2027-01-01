@@ -360,9 +360,9 @@ impl RingSource {
     }
 }
 
-/// Replace templates `1..` of `glycan` by the majority build with model-generated ring shapes:
-/// `n - 1` unguided joint samples (Heun, `steps`), of which only the ring shapes are kept -- the
-/// fit sets the torsions itself. Template 0 (majority puckers) stays, so the reference pose of the
+/// Give templates `1..` the local geometry of independent joint flow samples (Heun, `steps`).
+/// Keep the generated rings and, for a bridge-head model, the generated bridge angles.
+/// The fit searches its own torsions on these templates. Template 0 (majority puckers) stays, so the reference pose of the
 /// library fit is still there. Fails if the model has no ring head.
 pub fn generate_ring_templates(
     glycan: &mut Glycan,
@@ -392,14 +392,30 @@ pub fn generate_ring_templates(
         steps: steps.max(1),
         method: glycoflow_core::sampler::Method::Heun,
     };
-    let (_, _, q) = sampler.sample_joint(&tpl, &tau0, &q0, opts, None)?;
+    let nb = glycan.topology.bridges.len();
+    let (q, bridges) = if model.net.has_bridge() && nb > 0 {
+        let bridge0 = glycoflow_core::rng::normal_f32(&mut rng, n * nb);
+        let sample = sampler.sample_geometry(&tpl, &tau0, &q0, &bridge0, opts)?;
+        (sample.rings, sample.bridges)
+    } else {
+        let (_, _, q) = sampler.sample_joint(&tpl, &tau0, &q0, opts, None)?;
+        (q, Vec::new())
+    };
     let nq = sampler.n_rings() * glycoflow_core::PUCKER_DIM;
-    for s in 0..n {
-        let mut x = vec![[0f32; 3]; base.len()];
-        // the torsions of the template are irrelevant (the fit sets them); keep the majority's
-        let keep_tau = glycoflow_core::geometry::dihedrals(&base, &glycan.topology.quads);
-        sampler.rebuild(&mut x, &base, &keep_tau, Some(&q[s * nq..(s + 1) * nq]));
-        glycan.templates[s + 1] = x;
+    let keep_tau = glycoflow_core::geometry::dihedrals(&base, &glycan.topology.quads);
+    for (s, template) in glycan.templates.iter_mut().skip(1).enumerate() {
+        let bridge = if bridges.is_empty() {
+            &[][..]
+        } else {
+            &bridges[s * nb..(s + 1) * nb]
+        };
+        sampler.rebuild_geometry(
+            template,
+            &base,
+            &keep_tau,
+            Some(&q[s * nq..(s + 1) * nq]),
+            bridge,
+        );
     }
     Ok(())
 }
