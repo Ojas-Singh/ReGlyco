@@ -83,6 +83,14 @@ Pushing the tag starts the release workflow. It skips publication with a
 notice when there is no token, skips the Colab binary while `reglyco` is not
 on crates.io, and creates the GitHub release.
 
+## CLI from source
+
+The release workflow also builds a Linux x86-64 executable from the tagged
+source and pinned sibling revisions. GitHub attaches it as
+`reglyco-VERSION-linux-x86_64-source`, with its SHA-256, independently of
+crates.io publication. The source binary uses the same gated model download
+as a registry install.
+
 ## Colab binary
 
 The Colab notebooks use the Linux x86-64 executable described by
