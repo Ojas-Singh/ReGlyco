@@ -419,6 +419,18 @@ pub fn density_problem(
         options.n_templates,
         options.template_seed,
     )?;
+    if let Some(table) = &model.flank {
+        use glycoflow_core::tree::{flank::FlankPlan, tables::TreeTables};
+        let tables = TreeTables::new(&glycan, &model.meta.vocab)?;
+        let plan = FlankPlan::new(&glycan, &tables, table)?;
+        for template in &mut glycan.templates {
+            *template = if table.has_bridge_means() {
+                plan.apply_bridge_f32(&tables, template)?
+            } else {
+                plan.apply_f32(&tables, template)
+            };
+        }
+    }
     let generated = options.ring_source.generates(model);
     if generated {
         crate::problem::generate_ring_templates(&mut glycan, model, 16, options.template_seed)?;

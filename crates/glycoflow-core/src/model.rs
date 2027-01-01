@@ -42,6 +42,9 @@ pub struct ModelConfig {
     /// quietly worse output. `TorsionFlowNet::load` now refuses that checkpoint outright.
     #[serde(default)]
     pub pucker: bool,
+    /// Whether the checkpoint generates inter-sugar bridge angles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge: bool,
 }
 
 /// `weights/glycoflow.json` written by `scripts/export_rust_fixtures.py`.
@@ -354,15 +357,17 @@ pub struct GraphBatch {
     /// channels are the slot mean, cos, sin and alternating modes, in the order the head reads them.
     /// Padded rings and padded slots carry no weight, so nothing has to be masked afterwards.
     ring_pool: Vec<Tensor>,
-    ring_valid: Option<Tensor>, // [bg,R,1]: 0 for a ring row a graph does not have
-    tokens: Tensor,             // [bg,N,5] u32
-    topo: Tensor,               // [bg,N,N] u32 (clamped to TOPO_BINS-1)
-    sel: Vec<Tensor>,           // 4 x [bg,T,N] one-hot of quad column
-    sel_t: Vec<Tensor>,         // 2 x [bg,N,T] (columns 1, 2) for the scatter onto bond atoms
-    tmask: Tensor,              // [bg,T]
-    distal: Tensor,             // [bg,T,N]
-    amask: Tensor,              // [bg,N]
-    key_pad: Tensor,            // [bg,1,1,N] (0 / -inf)
+    bridge_select: Vec<Tensor>,  // 3 x [bg,A,N]: bridge atom selection
+    bridge_mask: Option<Tensor>, // [bg,A]
+    ring_valid: Option<Tensor>,  // [bg,R,1]: 0 for a ring row a graph does not have
+    tokens: Tensor,              // [bg,N,5] u32
+    topo: Tensor,                // [bg,N,N] u32 (clamped to TOPO_BINS-1)
+    sel: Vec<Tensor>,            // 4 x [bg,T,N] one-hot of quad column
+    sel_t: Vec<Tensor>,          // 2 x [bg,N,T] (columns 1, 2) for the scatter onto bond atoms
+    tmask: Tensor,               // [bg,T]
+    distal: Tensor,              // [bg,T,N]
+    amask: Tensor,               // [bg,N]
+    key_pad: Tensor,             // [bg,1,1,N] (0 / -inf)
 }
 
 /// Host-side description of one glycan for [`GraphBatch::new`].
@@ -440,6 +445,22 @@ impl GraphBatch {
                 }
             }
         }
+        let a = graphs
+            .iter()
+            .map(|g| g.topology.bridges.len())
+            .max()
+            .unwrap();
+        let mut bridge_select = [(); 3].map(|_| vec![0f32; bg * a * n]);
+        let mut bridge_mask = vec![0f32; bg * a];
+        for (gi, g) in graphs.iter().enumerate() {
+            for (ai, &torsion) in g.topology.bridges.iter().enumerate() {
+                let i = gi * a + ai;
+                bridge_mask[i] = 1.0;
+                for (col, selection) in bridge_select.iter_mut().enumerate() {
+                    selection[i * n + g.topology.quads[torsion][col]] = 1.0;
+                }
+            }
+        }
         let sel_t: Vec<Tensor> = [1usize, 2]
             .iter()
             .map(|&col| {
@@ -467,6 +488,19 @@ impl GraphBatch {
                     .into_iter()
                     .map(|s| Tensor::from_vec(s, (bg, r, n), device))
                     .collect::<candle_core::Result<_>>()?
+            },
+            bridge_select: if a == 0 {
+                Vec::new()
+            } else {
+                bridge_select
+                    .into_iter()
+                    .map(|s| Tensor::from_vec(s, (bg, a, n), device))
+                    .collect::<candle_core::Result<_>>()?
+            },
+            bridge_mask: if a == 0 {
+                None
+            } else {
+                Some(Tensor::from_vec(bridge_mask, (bg, a), device)?)
             },
             ring_valid: if r == 0 {
                 None
@@ -522,6 +556,7 @@ pub struct TorsionFlowNet {
     head4: Linear,
     /// `head_pucker.{0,2,4}`: the ring-shape velocity head, present only in a ring-head checkpoint
     pucker: Option<[Linear; 3]>,
+    bridge: Option<[Linear; 3]>,
     force_value: Linear,
     force_mix: Linear,
     pair_params: PairParams,
@@ -576,6 +611,22 @@ impl TorsionFlowNet {
                 lin("head_pucker.0")?,
                 lin("head_pucker.2")?,
                 lin("head_pucker.4")?,
+            ])
+        } else {
+            None
+        };
+        let has_bridge = w.keys().any(|k| k.starts_with("head_bridge."));
+        if cfg.bridge && !has_bridge {
+            return Err(Error::Invalid(
+                "the config enables bridge-angle generation but the checkpoint has no head_bridge weights".into(),
+            ));
+        }
+        cfg.bridge = has_bridge;
+        let bridge = if has_bridge {
+            Some([
+                lin("head_bridge.0")?,
+                lin("head_bridge.2")?,
+                lin("head_bridge.4")?,
             ])
         } else {
             None
@@ -653,6 +704,7 @@ impl TorsionFlowNet {
             head2: lin("head_inv.2")?,
             head4: lin("head_inv.4")?,
             pucker,
+            bridge,
             force_value: lin("force_value")?,
             force_mix: lin("force_mix")?,
             rbf_centers: Tensor::from_vec(centers, bins, device)?,
@@ -671,6 +723,10 @@ impl TorsionFlowNet {
     }
 
     /// Whether this checkpoint generates ring shapes as well as torsions.
+    pub fn has_bridge(&self) -> bool {
+        self.bridge.is_some()
+    }
+
     pub fn has_pucker(&self) -> bool {
         self.pucker.is_some()
     }
@@ -729,6 +785,20 @@ impl TorsionFlowNet {
         t: &Tensor,
         pucker: Option<&Tensor>,
     ) -> Result<(Tensor, Option<Tensor>)> {
+        let (v, vq, _) = self.forward_geometry(prep, coords, tors, t, pucker, None)?;
+        Ok((v, vq))
+    }
+
+    /// Joint velocity of torsions, ring shapes and (when supplied) standardised bridge angles.
+    pub fn forward_geometry(
+        &self,
+        prep: &Prepared,
+        coords: &Tensor,
+        tors: &Tensor,
+        t: &Tensor,
+        pucker: Option<&Tensor>,
+        bridge: Option<&Tensor>,
+    ) -> Result<(Tensor, Option<Tensor>, Option<Tensor>)> {
         let g = &prep.graph;
         let (b, n, _) = coords.dims3()?;
         let tt = tors.dim(1)?;
@@ -887,13 +957,36 @@ impl TorsionFlowNet {
         let v = (v_inv + gate.mul(&torque)?)?;
         let v = v.broadcast_mul(&g.tmask)?;
 
+        let vb = match (bridge, &self.bridge, &g.bridge_mask) {
+            (Some(state), Some(head), Some(mask)) => {
+                let mut parts = g
+                    .bridge_select
+                    .iter()
+                    .map(|s| s.broadcast_matmul(&h))
+                    .collect::<candle_core::Result<Vec<_>>>()?;
+                parts.push(state.unsqueeze(D::Minus1)?);
+                let features = Tensor::cat(&parts, D::Minus1)?;
+                let velocity = head[2]
+                    .forward(
+                        &head[1].forward_act(
+                            &head[0].forward_act(&features, Act::Silu, ops)?,
+                            Act::Silu,
+                            ops,
+                        )?,
+                        ops,
+                    )?
+                    .squeeze(D::Minus1)?;
+                Some(velocity.broadcast_mul(mask)?)
+            }
+            _ => None,
+        };
         // ring head: the ring's atom features pooled in the Cremer-Pople basis -- the basis its
         // shape is measured in -- concatenated with the shape it currently has.
         let Some(head) = &self.pucker else {
-            return Ok((v, None));
+            return Ok((v, None, vb));
         };
         if g.n_rings == 0 {
-            return Ok((v, None));
+            return Ok((v, None, vb));
         }
         let mut parts = g
             .ring_pool
@@ -930,6 +1023,6 @@ impl TorsionFlowNet {
             Some(mask) => vq.broadcast_mul(mask)?,
             None => vq,
         };
-        Ok((v, Some(vq)))
+        Ok((v, Some(vq), vb))
     }
 }

@@ -10,7 +10,7 @@ repository = "https://github.com/Ojas-Singh/ReGlyco"
 [dependencies]
 flate2.workspace = true
 glysys.workspace = true
-reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
+reglyco-core = { version = "0.2.4", path = "../reglyco-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

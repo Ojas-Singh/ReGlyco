@@ -31,6 +31,7 @@ fn fixed_ring_config() -> ModelConfig {
         ff_mult: 2,
         torsion_freqs: 4,
         pucker: false,
+        bridge: false,
     }
 }
 

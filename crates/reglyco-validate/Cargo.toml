@@ -13,6 +13,6 @@ density = ["dep:reglyco-density"]
 
 [dependencies]
 glysys.workspace = true
-reglyco-density = { version = "0.2.3", path = "../reglyco-density", optional = true }
-reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
+reglyco-density = { version = "0.2.4", path = "../reglyco-density", optional = true }
+reglyco-core = { version = "0.2.4", path = "../reglyco-core" }
 serde.workspace = true

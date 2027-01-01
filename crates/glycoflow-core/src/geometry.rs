@@ -123,6 +123,31 @@ pub fn wrap<T: Real>(angle: T) -> T {
     (-T::TAU).fma((a / T::TAU).floor(), a) - T::PI
 }
 
+/// Set the glycosidic bridge angles on the template before setting its torsions.
+pub fn set_bridges(x: &mut [P3], topology: &crate::topology::Topology, state: &[f32]) {
+    const BRIDGE_REF: f32 = 117.0 * (std::f32::consts::PI / 180.0);
+    const BRIDGE_SCALE: f32 = 4.0 * (std::f32::consts::PI / 180.0);
+    for (&torsion, &value) in topology.bridges.iter().zip(state) {
+        let [a, b, c, _] = topology.quads[torsion];
+        let pivot = x[b];
+        let ab = sub(x[a], pivot);
+        let cb = sub(x[c], pivot);
+        let normal = cross(ab, cb);
+        let angle = norm(normal).atan2(dot(ab, cb));
+        let target = (BRIDGE_REF + BRIDGE_SCALE * value).clamp(0.1, std::f32::consts::PI - 0.1);
+        let axis = unit(normal);
+        let (sin, cos) = (target - angle).sin_cos();
+        for &i in &topology.distal[torsion] {
+            let v = sub(x[i], pivot);
+            let perpendicular = cross(axis, v);
+            let along = dot(axis, v) * (1.0 - cos);
+            x[i] = std::array::from_fn(|k| {
+                pivot[k] + v[k] * cos + perpendicular[k] * sin + axis[k] * along
+            });
+        }
+    }
+}
+
 /// Dihedral angle p0-p1-p2-p3 (radians).
 #[inline]
 pub fn dihedral<T: Real>(p0: [T; 3], p1: [T; 3], p2: [T; 3], p3: [T; 3]) -> T {

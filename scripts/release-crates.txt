@@ -4,9 +4,11 @@
 # reglyco-wasm and reglyco-pdf-wasm are `publish = false`.
 # Read by scripts/check_release.sh, scripts/publish_crates.sh and the release
 # workflow.
-glycoflow-core 0.1.1
+glycoflow-core 0.3.1
 reglyco-core
 reglyco-build
+reglyco-packer
+reglyco-repack
 reglyco-relax
 reglyco-density
 reglyco-validate

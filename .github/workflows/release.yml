@@ -172,6 +172,50 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  source-binary:
+    name: Linux x86-64 CLI from pinned source
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: ReGlyco
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+          path: ReGlyco
+      - uses: actions/checkout@v4
+        with:
+          repository: Ojas-Singh/GlySys
+          ref: 1dc19c371186d1d8ca40c5ba0489409c78ea2ce6
+          path: GlySys
+      - uses: actions/checkout@v4
+        with:
+          repository: Ojas-Singh/crabSAXS
+          ref: 7467e8cc158f3d786e5b2b73fc91ea7462356036
+          path: crabSAXS
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+      - name: Build and check the CLI
+        id: release
+        run: |
+          cargo build --release --locked --bin reglyco
+          version="${RELEASE_VERSION#v}"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          test "$(target/release/reglyco --version)" = "reglyco ${version}"
+          mkdir -p dist
+          name="reglyco-${version}-linux-x86_64-source"
+          install -m 0755 target/release/reglyco "dist/$name"
+          (cd dist && sha256sum "$name" > "$name.sha256")
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: ReGlyco ${{ steps.release.outputs.version }}
+          generate_release_notes: true
+          files: ReGlyco/dist/*
+          fail_on_unmatched_files: true
+
   github-release:
     needs: [validate, publish, binary]
     runs-on: ubuntu-22.04

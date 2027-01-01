@@ -65,11 +65,16 @@ Third-party dependencies remain subject to their respective licences.
 
 ## Installation
 
-Install the native executable from crates.io with the locked dependency
-graph (Rust 1.97 or later):
+Download the Linux executable and its checksum from the
+[ReGlyco 0.2.4 release](https://github.com/Ojas-Singh/ReGlyco/releases/tag/v0.2.4).
+The CLI downloads the licensed GlycoFlow-FM A400 checkpoint when you use
+density fitting.
+
+Once the corresponding GlySys release is on crates.io, the locked registry
+install for Rust 1.97 or later will be:
 
 ```console
-cargo install reglyco --locked --version 0.2.3
+cargo install reglyco --locked --version 0.2.4
 ```
 
 To use GlycoShape Level 2 data, log in once on each computer with

@@ -11,8 +11,8 @@ repository = "https://github.com/Ojas-Singh/ReGlyco"
 glysys.workspace = true
 glysys-energy.workspace = true
 glysys-opt.workspace = true
-reglyco-core = { version = "0.2.3", path = "../reglyco-core" }
-reglyco-packer = { version = "0.2.3", path = "../reglyco-packer" }
-reglyco-repack = { version = "0.2.3", path = "../reglyco-repack" }
+reglyco-core = { version = "0.2.4", path = "../reglyco-core" }
+reglyco-packer = { version = "0.2.4", path = "../reglyco-packer" }
+reglyco-repack = { version = "0.2.4", path = "../reglyco-repack" }
 serde.workspace = true
 thiserror.workspace = true
