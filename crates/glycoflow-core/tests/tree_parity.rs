@@ -761,7 +761,7 @@ fn hydrogens_match_python() {
 fn hydrogen_bonds_keep_their_length() {
     let m = model();
     for name in ["core_man3", "sialyl_biantennary", "araf4", "sulfated"] {
-        let fx = Fixture::load(&name);
+        let fx = Fixture::load(name);
         let b = built(&fx);
         let g = m.prepare(&b).unwrap();
         let ens = m
