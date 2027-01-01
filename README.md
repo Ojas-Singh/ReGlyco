@@ -220,8 +220,8 @@ cargo run --release -- place \
 [docs/place.md](docs/place.md).
 
 Density fitting (`refine --objective density`) fits the glycan of known
-sequence at each `--replace-glycan` site into a CCP4/MRC map with the GlycoFlow
-flow model (crate `reglyco-glycoflow`). The GlycoFlow model (`glycoflow.safetensors`,
+sequence at each `--replace-glycan` site into a CCP4/MRC map with GlycoFlow-FM,
+the flow-matching model (crate `reglyco-glycoflow`). The model files (`glycoflow.safetensors`,
 `glycoflow.json`, `residue_library.json`) is not part of ReGlyco: it is licensed
 separately under the GlycoFlow Source-Available Non-Commercial License
 (non-commercial academic research; commercial use needs a separate written
@@ -449,7 +449,7 @@ The workspace crates are:
 - `reglyco-density`, CCP4/MRC maps, map acquisition, map-agreement scoring,
   and the site likelihood used by the GlycoFlow fitter
 - `glycoflow-core`, the GlycoFlow inference engine (open; the trained model is licensed separately)
-- `reglyco-glycoflow`, GlycoFlow fitting of glycans into density maps
+- `reglyco-glycoflow`, fitting glycans into density maps with GlycoFlow-FM
 - `reglyco-saxs`, the in-memory ReGlyco adapter for the sibling crabSAXS SAXS
   modeling, reweighting, and glycoform-search APIs
 - `reglyco-cli`, command implementation used by the `reglyco` binary
