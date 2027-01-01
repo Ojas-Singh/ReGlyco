@@ -84,9 +84,157 @@ pub fn draw_real(logits: &[f32], m: usize, scale_clamp: [f32; 2], rng: &mut Spli
     mu + s * normal(rng) as f32
 }
 
+/// `log(exp(-x) I0(x))` for `x >= 0` (`torch.special.i0e(x).log()`): the power series up to 30, the asymptotic expansion beyond.
+pub fn log_i0e(x: f64) -> f64 {
+    if x <= 30.0 {
+        // I0(x) = sum_k (x^2 / 4)^k / (k!)^2
+        let q = x * x / 4.0;
+        let (mut term, mut sum) = (1.0f64, 1.0f64);
+        for k in 1..200 {
+            term *= q / ((k * k) as f64);
+            sum += term;
+            if term < 1e-17 * sum {
+                break;
+            }
+        }
+        sum.ln() - x
+    } else {
+        // exp(-x) I0(x) ~ 1 / sqrt(2 pi x) * sum_k ((2k-1)!!)^2 / (k! (8x)^k)
+        let (mut term, mut sum) = (1.0f64, 1.0f64);
+        for k in 1..8 {
+            let odd = (2 * k - 1) as f64;
+            term *= odd * odd / (k as f64 * 8.0 * x);
+            sum += term;
+        }
+        sum.ln() - 0.5 * (2.0 * std::f64::consts::PI * x).ln()
+    }
+}
+
+/// `log softmax` of the mixture logits in f64, computed from the shifted logits (a large common offset does not cancel the result).
+fn log_softmax_weights(logits: &[f32]) -> Vec<f64> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+    let sum: f64 = logits.iter().map(|&l| (l as f64 - max).exp()).sum();
+    let lse = sum.ln();
+    logits.iter().map(|&l| (l as f64 - max) - lse).collect()
+}
+
+/// `log sum exp` of terms (-inf when every term is -inf).
+fn logsumexp(v: &[f64]) -> f64 {
+    if v.iter().any(|x| x.is_nan()) {
+        return f64::NAN;
+    }
+    let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if max == f64::NEG_INFINITY {
+        return f64::NEG_INFINITY;
+    }
+    max + v.iter().map(|&x| (x - max).exp()).sum::<f64>().ln()
+}
+
+/// Negative log density of the torsion `v` (radians) under the von Mises mixture `logits[4M]` = (log weights, sin, cos,
+/// log kappa) (`tree.mixture_nll`, circular head): flat measure in radians.
+pub fn nll_circ(logits: &[f32], m: usize, kappa_clamp: [f32; 2], v: f32) -> f64 {
+    let lw = log_softmax_weights(&logits[..m]);
+    let terms: Vec<f64> = (0..m)
+        .map(|k| {
+            let mu = logits[m + k].atan2(logits[2 * m + k]) as f64;
+            let kappa = (logits[3 * m + k].clamp(kappa_clamp[0], kappa_clamp[1]) as f64).exp();
+            lw[k] + kappa * ((v as f64 - mu).cos() - 1.0)
+                - (2.0 * std::f64::consts::PI).ln()
+                - log_i0e(kappa)
+        })
+        .collect();
+    -logsumexp(&terms)
+}
+
+/// Negative log density of the angle or pucker component `v` (standard units) under the Gaussian mixture `logits[3M]` =
+/// (log weights, mean, log scale) (`tree.mixture_nll`, real head).
+pub fn nll_real(logits: &[f32], m: usize, scale_clamp: [f32; 2], v: f32) -> f64 {
+    let lw = log_softmax_weights(&logits[..m]);
+    let terms: Vec<f64> = (0..m)
+        .map(|k| {
+            let mu = logits[m + k] as f64;
+            let ls = logits[2 * m + k].clamp(scale_clamp[0], scale_clamp[1]) as f64;
+            let z = (v as f64 - mu) / ls.exp();
+            lw[k] - 0.5 * z * z - ls - 0.5 * (2.0 * std::f64::consts::PI).ln()
+        })
+        .collect();
+    -logsumexp(&terms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_i0e_matches_torch() {
+        // torch.special.i0e(x).log() in float64
+        for (x, want) in [
+            (0.0f64, 0.0f64),
+            (1.0, -0.7640856414928213),
+            (10.0, -2.0570279168813044),
+            (30.0, -2.615298566828064),
+            (50.0, -2.8724244981281957),
+            (300.0, -3.7704124069977714),
+            (1808.0, -4.668857647381775),
+        ] {
+            assert!(
+                (log_i0e(x) - want).abs() < 1e-11,
+                "{x}: {} vs {want}",
+                log_i0e(x)
+            );
+        }
+        // continuity at the switch between the series and the asymptotic expansion
+        assert!((log_i0e(30.0) - log_i0e(30.0 + 1e-7)).abs() < 2e-8);
+    }
+
+    #[test]
+    fn the_normalisation_survives_a_large_common_offset() {
+        // two equal weights: the log weights are -ln 2 whatever the logits' common offset
+        let at = |off: f32| nll_real(&[off, off, 0.0, 0.0, 0.0, 0.0], 2, [-6.0, 3.0], 0.0);
+        let want = at(0.0);
+        // two identical standard normals at their mean: the density is 1 / sqrt(2 pi)
+        assert!(
+            (want - 0.5 * (2.0 * std::f64::consts::PI).ln()).abs() < 1e-12,
+            "{want}"
+        );
+        for off in [1e10f32, 1e20, -1e10] {
+            assert!(
+                (at(off) - want).abs() < 1e-12,
+                "{off}: {} vs {want}",
+                at(off)
+            );
+        }
+        assert_eq!(
+            logsumexp(&[f64::NEG_INFINITY, f64::NEG_INFINITY]),
+            f64::NEG_INFINITY
+        );
+    }
+
+    #[test]
+    fn mixture_densities_integrate_to_one() {
+        // a two-component von Mises mixture and a two-component Gaussian mixture
+        let m = 2;
+        let circ: Vec<f32> = vec![0.3, -0.2, 0.0, 1.0, 1.0, -1.0, 2.0, 5.0];
+        let n = 20_000;
+        let tau = 2.0 * std::f64::consts::PI;
+        let mut s = 0.0;
+        for i in 0..n {
+            let v = (-std::f64::consts::PI + tau * (i as f64 + 0.5) / n as f64) as f32;
+            s += (-nll_circ(&circ, m, [-3.0, 7.5], v)).exp() * tau / n as f64;
+        }
+        assert!(
+            (s - 1.0).abs() < 1e-4,
+            "von Mises mixture integrates to {s}"
+        );
+        let real: Vec<f32> = vec![0.2, -0.4, -1.0, 2.0, -0.5, -1.0];
+        let (mut s, h) = (0.0, 1e-3);
+        let mut v = -12.0f64;
+        while v < 12.0 {
+            s += (-nll_real(&real, m, [-6.0, 3.0], v as f32)).exp() * h;
+            v += h;
+        }
+        assert!((s - 1.0).abs() < 1e-3, "gaussian mixture integrates to {s}");
+    }
 
     #[test]
     fn von_mises_moments() {

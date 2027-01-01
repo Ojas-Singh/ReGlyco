@@ -26,10 +26,33 @@ pub struct TreeConfig {
     pub mixtures: usize,
     #[serde(default = "mixture")]
     pub head: String,
+    /// v13: a message-passing network over the glycan's bond graph (element, atom name, ring flag and the tetrahedral sense of
+    /// every sp3 carbon) adds the chemistry of each sugar, each glycosidic link and each slot's atoms to the topology encoder
+    #[serde(default)]
+    pub atom_graph: bool,
+    #[serde(default = "graph_dim")]
+    pub graph_dim: usize,
+    #[serde(default = "graph_layers")]
+    pub graph_layers: usize,
+    /// `false`: the residue-type and link-code tokens are not used (the model knows a sugar through its atoms only)
+    #[serde(default = "yes")]
+    pub use_res_tokens: bool,
+    /// training only (residue and link tokens hidden per sugar); no effect on sampling
+    #[serde(default)]
+    pub token_drop: f32,
 }
 
 fn mixture() -> String {
     "mixture".to_string()
+}
+fn graph_dim() -> usize {
+    128
+}
+fn graph_layers() -> usize {
+    6
+}
+fn yes() -> bool {
+    true
 }
 
 fn rbf_dist() -> Rbf {
@@ -81,6 +104,13 @@ pub struct TreeConstants {
     /// attention heads of the slot blocks
     #[serde(default = "head_dim_slots")]
     pub head_dim_slots: usize,
+    /// volume (A^3) of three bond vectors below which a carbon has no tetrahedral sense (`model.CHIRAL_MIN_VOLUME`)
+    #[serde(default = "chiral_min_volume")]
+    pub chiral_min_volume: f64,
+}
+
+fn chiral_min_volume() -> f64 {
+    1.2
 }
 
 fn angle_mean() -> f32 {
@@ -125,6 +155,7 @@ impl Default for TreeConstants {
             kappa_clamp: kappa_clamp(),
             log_scale_clamp: log_scale_clamp(),
             head_dim_slots: head_dim_slots(),
+            chiral_min_volume: chiral_min_volume(),
         }
     }
 }
@@ -206,6 +237,66 @@ impl Default for PolishSettings {
     }
 }
 
+/// The shape-preserving relaxation of v13 (`glycoflow.tree.relax.SHAPE_PRESERVING`, "R5"): the relaxation above plus an elastic
+/// restraint on every ring-centroid distance below `cent_max` towards its value in the sampled conformer, contact floors per
+/// pair class at the contact walls of the MD ensembles instead of the van der Waals floor, and a Gaussian well on the
+/// donor-involving O / N pairs. The contact pairs are heavy atoms of different residues at least four bonds and at least
+/// `min_sep` glycosidic linkages apart; a donor is a heavy O or N atom that carries a hydrogen in the built structure.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShapeRelax {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "r_steps")]
+    pub steps: usize,
+    #[serde(default = "p_lr")]
+    pub lr: f32,
+    #[serde(default = "p_w_rep")]
+    pub w_rep: f32,
+    #[serde(default = "r_w_cent")]
+    pub w_cent: f32,
+    #[serde(default = "r_cent_max")]
+    pub cent_max: f32,
+    /// floors (angstrom) of the pair classes `CC` (C..C), `CP` (C..O or N), `DD` (donor-donor), `DA` (donor-acceptor) and `AA`
+    /// (neither a donor); a pair of another class keeps its van der Waals floor
+    #[serde(default)]
+    pub contact_floors: std::collections::BTreeMap<String, f32>,
+    /// depth of the well (kcal-like units of the objective), its centre and width (angstrom)
+    #[serde(default)]
+    pub well: f32,
+    #[serde(default = "r_well_centre")]
+    pub well_centre: f32,
+    #[serde(default = "r_well_width")]
+    pub well_width: f32,
+    #[serde(default = "r_min_sep")]
+    pub min_sep: usize,
+}
+
+fn r_steps() -> usize {
+    600
+}
+fn r_w_cent() -> f32 {
+    10.0
+}
+fn r_cent_max() -> f32 {
+    12.0
+}
+fn r_well_centre() -> f32 {
+    2.85
+}
+fn r_well_width() -> f32 {
+    0.25
+}
+fn r_min_sep() -> usize {
+    2
+}
+
+impl ShapeRelax {
+    /// The floors by class, in the order CC, CP, DD, DA, AA (`None`: the class keeps its van der Waals floor).
+    pub fn floors(&self) -> [Option<f32>; 5] {
+        ["CC", "CP", "DD", "DA", "AA"].map(|k| self.contact_floors.get(k).copied())
+    }
+}
+
 /// The residue library the model is paired with.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LibraryRef {
@@ -227,6 +318,9 @@ pub struct TreeMeta {
     pub constants: TreeConstants,
     #[serde(default)]
     pub polish: PolishSettings,
+    /// v13: the shape-preserving relaxation the engine uses by default when the model has it
+    #[serde(default)]
+    pub relax: Option<ShapeRelax>,
     #[serde(default)]
     pub library: LibraryRef,
     #[serde(default)]
@@ -255,6 +349,55 @@ impl TreeMeta {
                 return Err(Error::Invalid(format!(
                     "the model's van der Waals radius of {el} ({r}) is not the validity check's ({})",
                     crate::quality::vdw_radius(el)
+                )));
+            }
+        }
+        if let Some(r) = &m.relax {
+            let finite = [
+                r.lr,
+                r.w_rep,
+                r.w_cent,
+                r.cent_max,
+                r.well,
+                r.well_centre,
+                r.well_width,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0);
+            if !finite
+                || r.steps == 0
+                || (r.well > 0.0 && r.well_width <= 0.0)
+                || r.contact_floors
+                    .values()
+                    .any(|f| !f.is_finite() || *f <= 0.0)
+            {
+                return Err(Error::Invalid(
+                    "the relax block of glycoflow.json has a negative, non-finite or zero setting (steps, a well without a width, a floor)".into(),
+                ));
+            }
+            // the contact floors apply to pairs four or more bonds apart; the legacy repulsion list must hold all of them
+            if m.polish.repel_bonds > 4 {
+                return Err(Error::Invalid(
+                    "the shape-preserving relaxation needs the legacy repulsion to reach pairs four bonds apart (polish.repel_bonds <= 4)".into(),
+                ));
+            }
+            if r.well > 0.0
+                && !(r.well_width >= 1e-3
+                    && r.well_width <= 10.0
+                    && r.well <= 1e6
+                    && r.well_centre <= 50.0)
+            {
+                return Err(Error::Invalid(
+                    "the well of the relax block needs a width of 1e-3 to 10 A, a depth up to 1e6 and a centre up to 50 A".into(),
+                ));
+            }
+            if let Some(bad) = r
+                .contact_floors
+                .keys()
+                .find(|k| !["CC", "CP", "DD", "DA", "AA"].contains(&k.as_str()))
+            {
+                return Err(Error::Invalid(format!(
+                    "the relax block has a floor for an unknown pair class {bad:?}"
                 )));
             }
         }

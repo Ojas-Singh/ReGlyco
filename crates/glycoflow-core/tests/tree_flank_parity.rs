@@ -225,14 +225,27 @@ fn the_table_is_the_pickles() {
     let info = t.info();
     assert_eq!(
         (info.version, info.n_train, info.n_instances),
-        (1, Some(859), Some(5063))
+        (
+            if t.has_bridge_means() { 2 } else { 1 },
+            Some(859),
+            Some(5063)
+        )
     );
     // the model directory's file is the fixtures' file
     let in_model = dir().join("flank_table.json");
     if in_model.exists() {
-        assert_eq!(
-            std::fs::read(in_model).unwrap(),
-            std::fs::read(fixtures().join("flank_table.json")).unwrap(),
+        // (the model directory's table also records the weights it was exported with, `source.weights_sha256`)
+        let load = |p: std::path::PathBuf| -> serde_json::Value {
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            v["source"]
+                .as_object_mut()
+                .unwrap()
+                .remove("weights_sha256");
+            v
+        };
+        assert!(
+            load(in_model) == load(fixtures().join("flank_table.json")),
             "the model directory's flank_table.json differs from the fixtures'"
         );
     }
@@ -255,7 +268,7 @@ fn the_table_is_the_pickles() {
 #[ignore = "needs GLYCOFLOW_TREE_DIR and GLYCOFLOW_FLANK_FIXTURES (scripts/export_flank_fixtures.py)"]
 fn template_after_the_table_matches_python() {
     let plain = model(None);
-    let (mut worst, mut worst64, mut worst_plain) = (0f64, 0f64, 0f64);
+    let (mut worst, mut worst64, mut worst_plain, mut worst_bridge) = (0f64, 0f64, 0f64, 0f64);
     let mut levels = std::collections::BTreeMap::<String, usize>::new();
     for name in CASES {
         let fx = Fixture::load(name);
@@ -278,6 +291,20 @@ fn template_after_the_table_matches_python() {
             .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
             .collect();
         let e64 = max_dist64(&plan.apply(&tables, &x64), &fx.p3_64("template_flank_f64"));
+        // v13: the bridge-angle means of the table (GlycoFlow's template; the tree samples its bridge angles)
+        if fx.arrays.contains_key("template_bridge") {
+            let e_bridge = max_dist(
+                &plan
+                    .apply_bridge_f32(&tables, &fx.p3("template_plain"))
+                    .unwrap(),
+                &fx.p3("template_bridge"),
+            );
+            assert!(
+                e_bridge < 1e-4,
+                "{name}: the template with the bridge means differs by {e_bridge}"
+            );
+            worst_bridge = worst_bridge.max(e_bridge as f64);
+        }
 
         // linkages: sugar, level, training glycans, chain atoms, and the context texts of all six levels
         let meta = links_of(&fx);
@@ -374,7 +401,7 @@ fn template_after_the_table_matches_python() {
         worst_plain = worst_plain.max(e_plain);
     }
     println!("linkages by level over the 23 glycans: {levels:?}");
-    println!("worst: build {worst_plain:.2e} A, template {worst:.2e} A, float64 {worst64:.2e} A");
+    println!("worst: build {worst_plain:.2e} A, template {worst:.2e} A, float64 {worst64:.2e} A, with the bridge means {worst_bridge:.2e} A");
     for l in ["d", "c", "b", "a", "e", "f", "none"] {
         assert!(levels.contains_key(l), "no fixture linkage at level {l}");
     }
@@ -505,9 +532,16 @@ fn compare_logits(
 #[ignore = "needs GLYCOFLOW_TREE_DIR and GLYCOFLOW_FLANK_FIXTURES (scripts/export_flank_fixtures.py)"]
 fn replay_on_the_flanked_template_matches_python() {
     let (mut worst, mut worst_x) = (0f32, 0f32);
+    let mut tol = 1e-4;
     for name in CASES {
         let fx = Fixture::load(name);
         let m = model(table_of(&fx));
+        // fp32 against fp32; the atom-graph networks have activations twice as large (see `tree_parity.rs`)
+        tol = if m.meta().config.atom_graph {
+            3e-4
+        } else {
+            1e-4
+        };
         let mm = m.meta().config.mixtures;
         let g = m.prepare(&built(&fx)).unwrap();
         let order = order_of(&fx.usizes("rp_rank"));
@@ -519,7 +553,7 @@ fn replay_on_the_flanked_template_matches_python() {
         worst = worst.max(ec).max(er);
         worst_x = worst_x.max(ex);
     }
-    assert!(worst < 1e-4, "replay max logit error {worst}");
+    assert!(worst < tol, "replay max logit error {worst}");
     assert!(worst_x < 1e-3, "replay max coordinate error {worst_x}");
 }
 
