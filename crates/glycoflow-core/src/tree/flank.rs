@@ -49,8 +49,9 @@ use crate::topology::Glycan;
 
 /// The file name of the table in a model directory.
 pub const FLANK_TABLE_FILE: &str = "flank_table.json";
-/// The format version this engine reads.
-pub const FLANK_TABLE_VERSION: u32 = 1;
+/// The format versions this engine reads: 1 (angle means) and 2 (adds the bridge-angle mean of every context and the support
+/// counts of the linkage types).
+pub const FLANK_TABLE_VERSION: u32 = 2;
 /// The context levels, finest first (the order of the back-off).
 pub const LEVELS: [char; 6] = ['d', 'c', 'b', 'a', 'e', 'f'];
 
@@ -67,7 +68,25 @@ struct RawTable {
     levels: Vec<String>,
     counts: HashMap<String, usize>,
     code_table: HashMap<String, [String; 2]>,
-    tables: HashMap<String, Vec<(String, usize, u32, u32, Vec<f64>)>>,
+    tables: HashMap<String, Vec<Row>>,
+    #[serde(default)]
+    support: Option<RawSupport>,
+}
+
+/// `[context text, chain atoms, training glycans, linkages, mean angles (degrees)]` and, from version 2, the bridge-angle mean.
+#[derive(Deserialize)]
+struct Row(String, usize, u32, u32, Vec<f64>, #[serde(default)] Option<f64>);
+
+#[derive(Deserialize)]
+struct RawSupport {
+    n_train: u64,
+    #[serde(default = "rare_below")]
+    rare_below: u32,
+    link_types: HashMap<String, u32>,
+}
+
+fn rare_below() -> u32 {
+    5
 }
 
 /// One context of the table.
@@ -79,6 +98,9 @@ pub struct FlankEntry {
     pub n_glycans: u32,
     /// linkages of those glycans with the context
     pub n_instances: u32,
+    /// mean bridge angle C1'-O-Cx of the context (degrees; version 2 tables): GlycoFlow, which has no bridge-angle slot, takes it as
+    /// its template's bridge angle ([`FlankPlan::apply_bridge`]); GlycoFlow-Tree samples the bridge angle and does not use it
+    pub bridge_mean: Option<f64>,
 }
 
 /// The flanking-angle table: mean angles per linkage context and level.
@@ -91,6 +113,35 @@ pub struct FlankTable {
     pub counts: [usize; 6],
     code_table: HashMap<String, (String, String)>,
     levels: [HashMap<(String, usize), FlankEntry>; 6],
+    /// training glycans that contain each linkage type (level-a text of the donor, anomeric carbon, position and acceptor): the
+    /// number the support flags of the populations read; the maximum over the type's chain-angle variants
+    support: HashMap<String, u32>,
+    /// glycans the table (and so the support counts) was built from
+    n_train: Option<u64>,
+    rare_below: u32,
+}
+
+/// How well the training set covers a linkage type (the flag of `basins.support_flag`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// the linkage could not be matched to a type of the table
+    Unknown,
+    /// no training glycan holds the linkage type: the model's densities and populations there are over-confident or wrong
+    Unseen,
+    /// fewer than `rare_below` (5) training glycans
+    Rare,
+    Ok,
+}
+
+impl Support {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Support::Unknown => "unknown",
+            Support::Unseen => "unseen",
+            Support::Rare => "rare",
+            Support::Ok => "ok",
+        }
+    }
 }
 
 /// What a model reports about its table (for an engine's info call).
@@ -102,6 +153,10 @@ pub struct FlankInfo {
     /// contexts per level
     pub contexts: HashMap<String, usize>,
     pub source: serde_json::Value,
+    /// the table holds bridge-angle means (version 2)
+    pub bridge_means: bool,
+    /// linkage types with a support count
+    pub link_types: usize,
 }
 
 impl FlankTable {
@@ -114,9 +169,9 @@ impl FlankTable {
                 raw.kind
             )));
         }
-        if raw.version != FLANK_TABLE_VERSION {
+        if raw.version == 0 || raw.version > FLANK_TABLE_VERSION {
             return Err(Error::Invalid(format!(
-                "flank table: format version {} (this engine reads version {FLANK_TABLE_VERSION})",
+                "flank table: format version {} (this engine reads versions 1 to {FLANK_TABLE_VERSION})",
                 raw.version
             )));
         }
@@ -126,6 +181,9 @@ impl FlankTable {
                 "flank table: levels {:?}, expected {want:?}",
                 raw.levels
             )));
+        }
+        if raw.version >= 2 && raw.support.is_none() {
+            return Err(Error::Invalid("flank table: a version 2 table needs its support block".into()));
         }
         let mut levels: [HashMap<(String, usize), FlankEntry>; 6] = Default::default();
         let mut counts = [0usize; 6];
@@ -141,8 +199,16 @@ impl FlankTable {
                     raw.counts.get(lv)
                 )));
             }
-            for (key, n_chain, n_glycans, n_instances, mean) in rows {
-                if mean.len() != n_chain + 4 || mean.iter().any(|a| !(*a > 0.0 && *a < 180.0)) {
+            for Row(key, n_chain, n_glycans, n_instances, mean, bridge) in rows {
+                if raw.version >= 2 && bridge.is_none() {
+                    return Err(Error::Invalid(format!(
+                        "flank table: level {lv}, context {key}: a version 2 row has its bridge-angle mean"
+                    )));
+                }
+                if mean.len() != n_chain + 4
+                    || mean.iter().any(|a| !(*a > 0.0 && *a < 180.0))
+                    || bridge.is_some_and(|b| !(b > 0.0 && b < 180.0))
+                {
                     return Err(Error::Invalid(format!(
                         "flank table: level {lv}, context {key}: {} angles for {n_chain} chain atoms",
                         mean.len()
@@ -152,6 +218,7 @@ impl FlankTable {
                     mean: mean.clone(),
                     n_glycans: *n_glycans,
                     n_instances: *n_instances,
+                    bridge_mean: *bridge,
                 };
                 if levels[i].insert((key.clone(), *n_chain), entry).is_some() {
                     return Err(Error::Invalid(format!(
@@ -161,9 +228,58 @@ impl FlankTable {
             }
             counts[i] = rows.len();
         }
+        // support of a linkage type: the table's block, else the largest count of the type's contexts at level a
+        let (support, n_train, rare) = match raw.support {
+            Some(sp) => {
+                match raw.source.get("n_train") {
+                    Some(v) => match v.as_u64() {
+                        Some(src) if src == sp.n_train => {}
+                        _ => {
+                            return Err(Error::Invalid(format!(
+                                "flank table: the support block counts {} training glycans, the source says {v}",
+                                sp.n_train
+                            )))
+                        }
+                    },
+                    None => {}
+                }
+                // a linkage type cannot be in more training glycans than there are, nor in fewer than a context of it
+                let mut level_a: HashMap<&str, u32> = HashMap::new();
+                for ((k, _), e) in &levels[3] {
+                    let c = level_a.entry(k.as_str()).or_insert(0);
+                    *c = (*c).max(e.n_glycans);
+                }
+                for (k, &c) in &sp.link_types {
+                    if u64::from(c) > sp.n_train || c < level_a.get(k.as_str()).copied().unwrap_or(0) {
+                        return Err(Error::Invalid(format!(
+                            "flank table: the support of {k} ({c} glycans) is inconsistent with the {} training glycans and its contexts",
+                            sp.n_train
+                        )));
+                    }
+                }
+                (sp.link_types, Some(sp.n_train), sp.rare_below)
+            }
+            None => {
+                let mut m: HashMap<String, u32> = HashMap::new();
+                for ((k, _), e) in &levels[3] {
+                    let c = m.entry(k.clone()).or_insert(0);
+                    *c = (*c).max(e.n_glycans);
+                }
+                let n = match raw.source.get("n_train") {
+                    Some(v) => Some(v.as_u64().ok_or_else(|| {
+                        Error::Invalid(format!("flank table: source.n_train is {v}, not a count"))
+                    })?),
+                    None => None,
+                };
+                (m, n, rare_below())
+            }
+        };
         Ok(Self {
             version: raw.version,
             source: raw.source,
+            support,
+            n_train,
+            rare_below: rare,
             counts,
             code_table: raw
                 .code_table
@@ -184,6 +300,31 @@ impl FlankTable {
         })
     }
 
+    /// Training glycans that contain the linkage type with the level-a text `type_key` (0: the model has never seen it).
+    pub fn support_of(&self, type_key: &str) -> u32 {
+        self.support.get(type_key).copied().unwrap_or(0)
+    }
+
+    /// The flag of a count (`basins.support_flag`).
+    pub fn support_flag(&self, count: u32) -> Support {
+        match count {
+            0 => Support::Unseen,
+            c if c < self.rare_below => Support::Rare,
+            _ => Support::Ok,
+        }
+    }
+
+    /// Number of glycans the table was built from.
+    pub fn n_train(&self) -> Option<u64> {
+        self.n_train
+    }
+
+    /// Whether the table holds bridge-angle means (version 2).
+    pub fn has_bridge_means(&self) -> bool {
+        self.levels.iter().flat_map(|l| l.values()).all(|e| e.bridge_mean.is_some())
+            && self.levels.iter().any(|l| !l.is_empty())
+    }
+
     /// `(monosaccharide, anomer)` of a residue code (`resname[1:]`); an unknown code stands for itself.
     fn mono<'a>(&'a self, code: &'a str) -> (&'a str, &'a str) {
         match self.code_table.get(code) {
@@ -197,7 +338,7 @@ impl FlankTable {
         let u = |k: &str| self.source.get(k).and_then(|v| v.as_u64());
         FlankInfo {
             version: self.version,
-            n_train: u("n_train"),
+            n_train: self.n_train,
             n_instances: u("n_instances"),
             contexts: LEVELS
                 .iter()
@@ -205,6 +346,8 @@ impl FlankTable {
                 .map(|(c, n)| (c.to_string(), n))
                 .collect(),
             source: self.source.clone(),
+            bridge_means: self.has_bridge_means(),
+            link_types: self.support.len(),
         }
     }
 }
@@ -369,6 +512,62 @@ pub fn linkage_keys(g: &Glycan, table: &FlankTable) -> HashMap<(i64, i64), [Stri
     out
 }
 
+/// The training support of every linkage of a glycan (`basins.full_support`): for each sugar, the number of training glycans that
+/// hold its linkage type to its parent (`-1`: the linkage could not be matched to a type of the table; `-2`: the root has no
+/// linkage), the type's label (`DManpa1-6DManp`) and the flag. A count of 0 means the model has never seen the linkage type; its
+/// densities and populations there are over-confident or wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSupport {
+    pub count: i64,
+    pub label: String,
+    pub flag: Support,
+}
+
+pub fn link_support(g: &Glycan, t: &TreeTables, table: &FlankTable) -> Vec<LinkSupport> {
+    let keys = linkage_keys(g, table);
+    // the first atom of every residue gives its sugar
+    let mut res_to_sugar: HashMap<i64, usize> = HashMap::new();
+    for (a, &s) in t.sug.iter().enumerate() {
+        res_to_sugar.entry(g.res_ids[a]).or_insert(s);
+    }
+    let mut by_sugar: HashMap<usize, (i64, String)> = HashMap::new();
+    for (&(_parent, child), k) in &keys {
+        let Some(&s) = res_to_sugar.get(&child) else { continue };
+        let a = &k[3]; // level a: (donor+anomer,anomeric C,position,acceptor)
+        let inner = a.trim_start_matches('(').trim_end_matches(')');
+        let parts: Vec<&str> = inner.split(',').collect();
+        let label = if parts.len() == 4 {
+            format!("{}{}-{}{}", parts[0], parts[1], parts[2], parts[3])
+        } else {
+            a.clone()
+        };
+        by_sugar.insert(s, (table.support_of(a) as i64, label));
+    }
+    (0..t.n_sugars)
+        .map(|s| {
+            if t.parent[s] == s {
+                return LinkSupport {
+                    count: -2,
+                    label: String::new(),
+                    flag: Support::Unknown,
+                };
+            }
+            match by_sugar.remove(&s) {
+                Some((c, label)) => LinkSupport {
+                    count: c,
+                    flag: table.support_flag(c as u32),
+                    label,
+                },
+                None => LinkSupport {
+                    count: -1,
+                    label: "?".to_string(),
+                    flag: Support::Unknown,
+                },
+            }
+        })
+        .collect()
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // vectors (float64, as the Python does the operations)
 // ------------------------------------------------------------------------------------------------------------------
@@ -463,15 +662,21 @@ pub struct LinkReport {
     pub n_chain: usize,
     /// the target angles (degrees: x1, x2, chain..., y1, y2)
     pub angles: Option<Vec<f64>>,
+    /// the context's mean bridge angle C1'-O-Cx (degrees), when the table has it
+    pub bridge_mean: Option<f64>,
     /// the context texts at levels d, c, b, a, e, f
     pub keys: Option<[String; 6]>,
 }
 
 struct Link2 {
+    /// the sugar that holds the linkage to its parent
+    sugar: usize,
     x: usize,
     chain: Vec<usize>,
     y: usize,
     entry: Option<Vec<f64>>,
+    /// mean bridge angle of the context (degrees)
+    bridge: Option<f64>,
 }
 
 /// The linkages of one glycan, their table values and the operations that set them: build once, apply to any template.
@@ -609,13 +814,16 @@ impl FlankPlan {
                 n_glycans: hit.map(|(_, e)| e.n_glycans),
                 n_chain: chain.len(),
                 angles: hit.map(|(_, e)| e.mean.clone()),
+                bridge_mean: hit.and_then(|(_, e)| e.bridge_mean),
                 keys: k.cloned(),
             });
             links.push(Link2 {
+                sugar: r,
                 x: ix,
                 chain,
                 y: iy,
                 entry: hit.map(|(_, e)| e.mean.clone()),
+                bridge: hit.and_then(|(_, e)| e.bridge_mean),
             });
         }
         Ok(Self {
@@ -639,6 +847,23 @@ impl FlankPlan {
 
     /// `FlankPlan.apply` for one conformer: the coordinates `x0` with the table's flanking angles and the slots of `x0`.
     pub fn apply(&self, t: &TreeTables, x0: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        self.apply_impl(t, x0, false)
+    }
+
+    /// `FlankPlan.apply(x, bridge=...)` with the table's bridge-angle means: the flanking angles as [`FlankPlan::apply`], and the
+    /// bridge angle C1'-O-Cx of every linkage with a table entry set to its context's mean instead of given back as the input's
+    /// (`flank_template(..., bridge=True)`): for a sampler without a bridge-angle slot (GlycoFlow). Fails if a linkage with an
+    /// entry has no bridge mean (a version 1 table). GlycoFlow-Tree samples the bridge angle and must not use this.
+    pub fn apply_bridge(&self, t: &TreeTables, x0: &[[f64; 3]]) -> Result<Vec<[f64; 3]>> {
+        if self.links.iter().any(|l| l.entry.is_some() && l.bridge.is_none()) {
+            return Err(Error::Invalid(
+                "this flank table has no bridge-angle means (a version 1 table): rebuild it with scripts/tree/build_flank_table.py".into(),
+            ));
+        }
+        Ok(self.apply_impl(t, x0, true))
+    }
+
+    fn apply_impl(&self, t: &TreeTables, x0: &[[f64; 3]], use_bridge: bool) -> Vec<[f64; 3]> {
         assert_eq!(x0.len(), self.n, "flank: coordinates of another glycan");
         if self.links.is_empty() {
             return x0.to_vec();
@@ -719,9 +944,18 @@ impl FlankPlan {
             .filter(|&s| t.has_ang[s] && t.parent[s] != s)
             .map(|s| (s, t.ang_tri[s]))
             .collect();
+        // the bridge angle each linkage takes: its input value, or (bridge means) its context's mean; `links` and `tri` list the
+        // linkages in the same (sugar) order
         let delta: Vec<f64> = tri
             .iter()
-            .map(|&(_, [a, b, c])| bond_angle(x0[a], x0[b], x0[c]) - bond_angle(y[a], y[b], y[c]))
+            .map(|&(s, [a, b, c])| {
+                let link = self.links.iter().find(|l| l.sugar == s);
+                let want = match (use_bridge, link.and_then(|l| l.bridge)) {
+                    (true, Some(deg)) => deg.to_radians(),
+                    _ => bond_angle(x0[a], x0[b], x0[c]),
+                };
+                want - bond_angle(y[a], y[b], y[c])
+            })
             .collect();
         for (&(s, [a, b, c]), &d) in tri.iter().zip(&delta) {
             let (pa, pb, pc) = (y[a], y[b], y[c]);
@@ -766,6 +1000,19 @@ impl FlankPlan {
             .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
             .collect()
     }
+
+    /// [`FlankPlan::apply_bridge`] for an f32 template.
+    pub fn apply_bridge_f32(&self, t: &TreeTables, template: &[P3]) -> Result<Vec<P3>> {
+        let x64: Vec<[f64; 3]> = template
+            .iter()
+            .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+            .collect();
+        Ok(self
+            .apply_bridge(t, &x64)?
+            .into_iter()
+            .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -791,6 +1038,22 @@ mod tests {
                "counts":{{"d":0,"c":0,"b":0,"a":1,"e":0,"f":2}},
                "code_table":{{"YB":["DGlcpNAc","b"]}},"tables":{{{tables}}}}}"#
         )
+    }
+
+    /// A valid version 2 table: the version 1 table of the tests with its bridge means and the support of its one linkage type.
+    fn tiny_v2() -> String {
+        let t = tiny()
+            .replace("\"version\":1", "\"version\":2")
+            .replace("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,112.0],118.5")
+            .replace("[100.0,101.0,102.0,103.0]", "[100.0,101.0,102.0,103.0],117.0")
+            .replace("[1.0,2.0,3.0,4.0,5.0]", "[1.0,2.0,3.0,4.0,5.0],90.0");
+        t.trim_end().strip_suffix('}').expect("a json object").to_string()
+            + ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}}"
+    }
+
+    fn bad_in(doc: &str, from: &str, to: &str) {
+        assert!(doc.contains(from), "the fixture does not contain {from}");
+        assert!(FlankTable::from_json_str(&doc.replace(from, to)).is_err(), "accepted after replacing {from} by {to}");
     }
 
     #[test]
@@ -835,7 +1098,15 @@ mod tests {
             )
         };
         bad("\"flank_table\"", "\"other\"");
-        bad("\"version\":1", "\"version\":2");
+        bad("\"version\":1", "\"version\":3");
+        // a version 2 table has its bridge means and its support block, each checked on its own
+        let v2 = tiny_v2();
+        FlankTable::from_json_str(&v2).expect("the v2 fixture is valid");
+        bad_in(&v2, ",\"support\":{\"n_train\":859,\"rare_below\":5,\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}}", "");
+        bad_in(&v2, ",118.5", ""); // a row without its bridge mean
+        bad_in(&v2, "\"n_train\":859,\"rare_below\"", "\"n_train\":860,\"rare_below\"");
+        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":900}");
+        bad_in(&v2, "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":5}", "\"link_types\":{\"(DGalpb,1,4,DGlcpNAc)\":2}");
         bad("\"counts\":{\"d\":0", "\"counts\":{\"d\":3");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0]");
         bad("[109.0,110.0,111.0,112.0]", "[109.0,110.0,111.0,181.0]");

@@ -1,19 +1,22 @@
 //! Sample conformers of a glycan with a GlycoFlow-Tree model and write them as a multi-model PDB.
 //!
 //!     cargo run --release --example tree_sample -- --model DIR --sequence DGalpb1-4DGlcpNAcb1-OH --n 64 --seed 0 \
-//!         [--hydrogens] [--no-polish] [--polish-steps 300] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb
+//!         [--populations [--m 8]] [--hydrogens] [--no-polish] [--polish-steps 300] [--relaxation legacy|shape] [--start 0 --count 64] [--raw coords.f32] [--no-flank] --out out.pdb
 //!     cargo run --release --example tree_sample -- --model DIR --sequence ... --n 64 --bench
 //!
 //! `DIR` is a model directory written by `scripts/export_tree_rust.py` (glycoflow.safetensors, glycoflow.json,
 //! residue_library.json, and flank_table.json if the model has the flanking-angle table of the template: it is used when
-//! the file is there, unless `--no-flank` says otherwise). `--bench` prints the time per conformer of the network, the relaxation and the hydrogens
+//! the file is there, unless `--no-flank` says otherwise). The relaxation is the shape-preserving one (v13) when `glycoflow.json` has it,
+//! else the legacy one; `--relaxation` chooses. `--bench` prints the time per conformer of the network, the relaxation(s) and the hydrogens
 //! (run with RAYON_NUM_THREADS=1 for single-thread numbers) and the memory of the process.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use glycoflow_core::pdb::{align_ensemble, core_atoms, write_pdb, PdbAtoms};
-use glycoflow_core::tree::{hydrogens::place_hydrogens, TreeModel, TreeOptions, FLANK_TABLE_FILE};
+use glycoflow_core::tree::{
+    hydrogens::place_hydrogens, PopulationOptions, RelaxMode, TreeModel, TreeOptions, FLANK_TABLE_FILE,
+};
 use glycoflow_core::ResidueLibrary;
 
 fn arg(args: &[String], key: &str) -> Option<String> {
@@ -62,12 +65,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::read_to_string(dir.join(FLANK_TABLE_FILE)).ok()
     };
-    let model = TreeModel::load_with_flank(&weights, &meta, flank.as_deref())?;
+    let mut model = TreeModel::load_with_flank(&weights, &meta, flank.as_deref())?;
+    match arg(&args, "--relaxation").as_deref() {
+        Some("legacy") => model.set_relaxation(RelaxMode::Legacy)?,
+        Some("shape") => model.set_relaxation(RelaxMode::Shape)?,
+        Some(other) => return Err(format!("--relaxation legacy|shape, not {other}").into()),
+        None => {}
+    }
     drop(weights);
     eprintln!(
-        "model loaded in {:.2} s ({} parameters, flanking-angle table {})",
+        "model loaded in {:.2} s ({} parameters, atom graph {}, relaxation {}, flanking-angle table {})",
         t0.elapsed().as_secs_f64(),
         model.n_parameters(),
+        model.meta().config.atom_graph,
+        match model.shape_relaxation() {
+            Some(r) => format!("shape-preserving ({} steps)", r.steps),
+            None => format!("legacy ({} steps)", model.meta().polish.steps),
+        },
         match model.flank_table() {
             Some(t) => format!("in use: {} contexts", t.counts.iter().sum::<usize>()),
             None => "not used".to_string(),
@@ -80,6 +94,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t1 = Instant::now();
     let g = model.prepare(&built)?;
     let ens = model.sample_prepared(&g, n, seed, &opts)?;
+    if flag(&args, "--populations") {
+        let m: i32 = arg(&args, "--m").map_or(Ok(8), |v| v.parse())?;
+        let t_s = t1.elapsed().as_secs_f64();
+        let t2 = Instant::now();
+        let pops = model.populations(
+            &g,
+            &ens,
+            &PopulationOptions {
+                m,
+                seed: seed + 1,
+                ..Default::default()
+            },
+            None,
+            None,
+        )?;
+        eprintln!(
+            "sampling {} conformers {:.2} s; populations (m = {m}) {:.2} s",
+            ens.count,
+            t_s,
+            t2.elapsed().as_secs_f64()
+        );
+        for lp in pops.linkages.iter().filter(|l| l.p.len() > 1) {
+            println!(
+                "linkage {} (sugar {} -> {}, {}, {} training glycans), {}:",
+                lp.label, lp.child, lp.parent, lp.flag.as_str(), lp.support, lp.estimator
+            );
+            for (a, (p, se)) in lp.angles_deg.iter().zip(lp.p.iter().zip(&lp.se)).filter(|(_, (p, _))| **p >= 0.01) {
+                println!("  {:?}  p = {p:.3} +- {se:.3}", a.iter().map(|v| v.round() as i64).collect::<Vec<_>>());
+            }
+        }
+        let sh = &pops.shape;
+        println!(
+            "shape basins: {}",
+            sh.p.iter().zip(&sh.dg_kcal).map(|(p, d)| format!("{p:.3} (dG {d:.2})")).collect::<Vec<_>>().join(", ")
+        );
+        for f in &pops.flags {
+            println!("WARNING: {f}");
+        }
+        return Ok(());
+    }
     eprintln!(
         "{} conformers of {} atoms ({} sugars) in {:.2} s",
         ens.count,
@@ -148,7 +202,9 @@ fn bench(
     n: usize,
     seed: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let tp = Instant::now();
     let g = model.prepare(built)?;
+    let t_prep = tp.elapsed().as_secs_f64() * 1000.0;
     let sugars = g.tables.n_sugars;
     let net = TreeOptions {
         polish: false,
@@ -175,21 +231,37 @@ fn bench(
         },
     )?;
     let mut y: Vec<Vec<[f32; 3]>> = (0..n).map(|i| all.conformer(i).to_vec()).collect();
-    let t = Instant::now();
-    for c in y.iter_mut() {
-        model.relax(&g, c, model.meta().polish.steps);
+    // the relaxations of the model: the legacy one (300 steps) and, when the model has it, the shape-preserving one (600 steps)
+    let mut rel = Vec::new();
+    for (mode, name) in [(RelaxMode::Legacy, "legacy"), (RelaxMode::Shape, "shape-preserving")] {
+        if mode == RelaxMode::Shape && model.meta().relax.is_none() {
+            continue;
+        }
+        let mut z = y.clone();
+        let t = Instant::now();
+        for c in z.iter_mut() {
+            model.relax_as(&g, c, model.relax_steps(mode)?, mode)?;
+        }
+        rel.push(format!(
+            "{name} {:.2} ms",
+            t.elapsed().as_secs_f64() * 1000.0 / n as f64
+        ));
+        if mode == RelaxMode::Shape || model.meta().relax.is_none() {
+            y = z;
+        }
     }
-    let t_rel = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let t_rel = rel.join(", ");
     let t = Instant::now();
     for (i, c) in y.iter_mut().enumerate() {
         place_hydrogens(all.conformer(i), c, &g.h_frames);
     }
     let t_h = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!(
-        "{sugars} sugars, {} atoms ({} heavy): per conformer: network {t_net:.2} ms, relaxation {t_rel:.2} ms, hydrogens {t_h:.3} ms; \
+        "{sugars} sugars, {} atoms ({} heavy): prepare (tables, encoder{}) {t_prep:.1} ms once; per conformer: network {t_net:.2} ms, relaxation {t_rel}, hydrogens {t_h:.3} ms; \
          memory: {:.0} MB with the model loaded, peak {:.0} MB while sampling {} conformers (loading itself peaks at about twice the model: the weights file and the packed copy)",
         g.tables.n_atoms,
         g.heavy.len(),
+        if model.meta().config.atom_graph { " with the atom graph" } else { "" },
         rss_model,
         status_mb("VmHWM:"),
         base.count

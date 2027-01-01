@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### GlycoFlow-Tree v13 in `glycoflow-core`
+
+- The v13 model (atom-graph encoder, no residue tokens): a message-passing network over the bond graph (element, atom name, ring flag,
+  tetrahedral tag of each sp3 carbon) computed once per glycan and injected at the sugar token, the two atoms of each glycosidic bond and
+  the atoms of each slot. A model directory of the v9 release loads and samples as before.
+- The shape-preserving relaxation R5 (ring-centroid restraints, typed contact floors, donor-acceptor well, 600 steps) is the default of a
+  model directory whose `glycoflow.json` has a `relax` block (`TreeModel::set_relaxation` chooses); `TreeModel::relax` takes exactly the
+  steps it is given (the default is `relax_steps`), `relax_as` and `slot_nll` return a `Result`.
+- Flanking-angle table format 2: bridge-angle means (`FlankPlan::apply_bridge`, for GlycoFlow) and the training support of every linkage type
+  (`link_support`, flags unseen / rare / ok); format 1 is still read.
+- `TreeEnsemble::log_q` / `slot_nll` (f64) and `TreeModel::populations`: nested Rao-Blackwell populations of the linkage states, k-means
+  shape basins, support flags. `TreeEnsemble` has two new public fields; `TreeOptions` is unchanged.
+- `docs/TREE.md`: the v13 sections, the parity numbers and the speed table.
+
 ### X-ray step after ReGlyco Fit
 
 - `python/reglyco-xray-refine` (`reglyco-xray-refine`, [docs](docs/xray-refine.md)): the servalcat stage that refined the
