@@ -240,17 +240,13 @@ impl FlankTable {
         // support of a linkage type: the table's block, else the largest count of the type's contexts at level a
         let (support, n_train, rare) = match raw.support {
             Some(sp) => {
-                match raw.source.get("n_train") {
-                    Some(v) => match v.as_u64() {
-                        Some(src) if src == sp.n_train => {}
-                        _ => {
-                            return Err(Error::Invalid(format!(
-                                "flank table: the support block counts {} training glycans, the source says {v}",
-                                sp.n_train
-                            )))
-                        }
-                    },
-                    None => {}
+                if let Some(v) = raw.source.get("n_train") {
+                    if v.as_u64() != Some(sp.n_train) {
+                        return Err(Error::Invalid(format!(
+                            "flank table: the support block counts {} training glycans, the source says {v}",
+                            sp.n_train
+                        )));
+                    }
                 }
                 // a linkage type cannot be in more training glycans than there are, nor in fewer than a context of it
                 let mut level_a: HashMap<&str, u32> = HashMap::new();
